@@ -40,35 +40,35 @@ const DOWNLOAD_OWNER_REWARD = 1
  * Ensures user has credits initialized in Supabase (default 10) and logs a signup bonus if first time.
  */
 export async function ensureUserCreditsInitialized(uid: string): Promise<number> {
-  try {
-    const { data, error } = await supabase
-      .from('user_credits')
-      .select('credits')
-      .eq('user_id', uid)
-      .maybeSingle()
+  const { data, error } = await supabase
+    .from('user_credits')
+    .select('credits')
+    .eq('user_id', uid)
+    .maybeSingle()
 
-    if (error && error.code !== 'PGRST116') {
-      console.warn('[Supabase Credits] Error checking credits:', error.message)
-    }
+  if (error && error.code !== 'PGRST116') {
+    throw new HttpError(500, `Failed to read user credits: ${error.message}`)
+  }
 
-    if (data && typeof data.credits === 'number') {
-      return data.credits
-    }
+  if (data && typeof data.credits === 'number') {
+    return data.credits
+  }
 
-    // Insert initial credits record
-    const { error: insertError } = await supabase
-      .from('user_credits')
-      .upsert(
-        { user_id: uid, credits: DEFAULT_INITIAL_CREDITS, updated_at: new Date().toISOString() },
-        { onConflict: 'user_id' }
-      )
+  // Insert initial credits record only if missing (ignoreDuplicates prevents overwriting concurrent updates)
+  const { data: insertedRows, error: insertError } = await supabase
+    .from('user_credits')
+    .upsert(
+      { user_id: uid, credits: DEFAULT_INITIAL_CREDITS, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id', ignoreDuplicates: true }
+    )
+    .select('credits')
 
-    if (insertError) {
-      console.error('[Supabase Credits] Error initializing credits:', insertError.message)
-    }
+  if (insertError) {
+    throw new HttpError(500, `Failed to initialize user credits: ${insertError.message}`)
+  }
 
-    // Record signup bonus in transaction ledger
-    await supabase.from('credit_transactions').insert({
+  if (insertedRows && insertedRows.length > 0) {
+    const { error: txError } = await supabase.from('credit_transactions').insert({
       id: randomUUID(),
       user_id: uid,
       amount: DEFAULT_INITIAL_CREDITS,
@@ -77,12 +77,24 @@ export async function ensureUserCreditsInitialized(uid: string): Promise<number>
       description: 'Welcome bonus on signup / first login',
       created_at: new Date().toISOString(),
     })
-
-    return DEFAULT_INITIAL_CREDITS
-  } catch (err: any) {
-    console.error('[Supabase Credits] ensureUserCreditsInitialized error:', err?.message || err)
-    return DEFAULT_INITIAL_CREDITS
+    if (txError) {
+      console.error('[Supabase Credits] Failed to log signup bonus:', txError.message)
+    }
+    return insertedRows[0].credits
   }
+
+  // Another concurrent request initialized the row first; fetch the current balance
+  const { data: existing, error: refetchError } = await supabase
+    .from('user_credits')
+    .select('credits')
+    .eq('user_id', uid)
+    .single()
+
+  if (refetchError || typeof existing?.credits !== 'number') {
+    throw new HttpError(500, `Failed to fetch initialized user credits: ${refetchError?.message || 'missing row'}`)
+  }
+
+  return existing.credits
 }
 
 /**
@@ -96,7 +108,7 @@ export async function getUserCredits(uid: string): Promise<number> {
     .maybeSingle()
 
   if (error && error.code !== 'PGRST116') {
-    console.warn('[Supabase Credits] getUserCredits warning:', error.message)
+    throw new HttpError(500, `Failed to fetch user credits: ${error.message}`)
   }
 
   if (data && typeof data.credits === 'number') {
@@ -106,18 +118,77 @@ export async function getUserCredits(uid: string): Promise<number> {
   return ensureUserCreditsInitialized(uid)
 }
 
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false
+  return (
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    /Could not find the function/i.test(error.message || '')
+  )
+}
+
+function throwMappedRpcError(error: { message?: string }): never {
+  const msg = error.message || 'Credit operation failed'
+  if (/Insufficient credits/i.test(msg)) {
+    throw new HttpError(402, msg)
+  }
+  throw new HttpError(500, msg)
+}
+
+/**
+ * Atomically adjusts a user's credit balance using optimistic CAS retries.
+ * Prevents lost updates and negative balances under concurrent requests.
+ */
+async function adjustCreditsWithCas(
+  uid: string,
+  computeDelta: (current: number) => { delta: number; errorOnInsufficient?: string }
+): Promise<number> {
+  const MAX_RETRIES = 6
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const currentCredits = await getUserCredits(uid)
+    const { delta, errorOnInsufficient } = computeDelta(currentCredits)
+    if (errorOnInsufficient) {
+      throw new HttpError(402, errorOnInsufficient)
+    }
+
+    const newCredits = currentCredits + delta
+    if (newCredits < 0) {
+      throw new HttpError(402, 'Insufficient credits.')
+    }
+
+    const { data, error } = await supabase
+      .from('user_credits')
+      .update({ credits: newCredits, updated_at: new Date().toISOString() })
+      .eq('user_id', uid)
+      .eq('credits', currentCredits)
+      .select('credits')
+      .maybeSingle()
+
+    if (error) {
+      throw new HttpError(500, `Failed to update credits: ${error.message}`)
+    }
+
+    if (data && typeof data.credits === 'number') {
+      return data.credits
+    }
+  }
+
+  throw new HttpError(409, 'Credit balance was modified concurrently. Please retry.')
+}
+
 /**
  * Checks a user's access rights for a specific CV.
  */
 export async function checkCvAccess(
   uid: string,
   cvId: string,
-  cvOwnerId?: string
+  cvOwnerId?: string,
+  hasUnlimitedAccess = false
 ): Promise<UserCvAccess> {
   const isOwner = Boolean(cvOwnerId && cvOwnerId === uid)
-  if (isOwner) {
+  if (isOwner || hasUnlimitedAccess) {
     return {
-      isOwner: true,
+      isOwner,
       hasUnlockedView: true,
       hasUnlockedDownload: true,
       canView: true,
@@ -149,15 +220,17 @@ export async function checkCvAccess(
  */
 export async function getBatchCvAccess(
   uid: string,
-  cvs: Array<{ id: string; userId: string }>
+  cvs: Array<{ id: string; userId: string }>,
+  hasUnlimitedAccess = false
 ): Promise<Map<string, UserCvAccess>> {
   const result = new Map<string, UserCvAccess>()
   const nonOwnerCvIds: string[] = []
 
   for (const cv of cvs) {
-    if (cv.userId === uid) {
+    const isOwner = cv.userId === uid
+    if (isOwner || hasUnlimitedAccess) {
       result.set(cv.id, {
-        isOwner: true,
+        isOwner,
         hasUnlockedView: true,
         hasUnlockedDownload: true,
         canView: true,
@@ -232,37 +305,39 @@ export async function unlockCvView(
     }
   }
 
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    throwMappedRpcError(rpcError)
+  }
+
   // 2. Direct table fallback if RPC is not installed
   const compositeId = `${uid}_${cvId}`
-  const { data: existingUnlock } = await supabase
+  const { data: existingUnlock, error: unlockReadError } = await supabase
     .from('user_unlocked_cvs')
     .select('unlocked_view, unlocked_download')
     .eq('id', compositeId)
     .maybeSingle()
 
-  const currentCredits = await getUserCredits(uid)
+  if (unlockReadError) {
+    throw new HttpError(500, `Failed to verify unlock status: ${unlockReadError.message}`)
+  }
 
   if (existingUnlock?.unlocked_view || existingUnlock?.unlocked_download) {
+    const currentCredits = await getUserCredits(uid)
     return { credits: currentCredits, alreadyUnlocked: true }
   }
 
-  if (currentCredits < VIEW_COST) {
-    throw new HttpError(
-      402,
-      `Insufficient credits. Viewing full candidate details requires ${VIEW_COST} credit (Current balance: ${currentCredits}).`
-    )
-  }
-
-  const newCredits = currentCredits - VIEW_COST
-
-  // Update credits
-  await supabase
-    .from('user_credits')
-    .update({ credits: newCredits, updated_at: new Date().toISOString() })
-    .eq('user_id', uid)
+  const newCredits = await adjustCreditsWithCas(uid, (currentCredits) => {
+    if (currentCredits < VIEW_COST) {
+      return {
+        delta: 0,
+        errorOnInsufficient: `Insufficient credits. Viewing full candidate details requires ${VIEW_COST} credit (Current balance: ${currentCredits}).`,
+      }
+    }
+    return { delta: -VIEW_COST }
+  })
 
   // Upsert unlock record
-  await supabase.from('user_unlocked_cvs').upsert(
+  const { error: upsertError } = await supabase.from('user_unlocked_cvs').upsert(
     {
       id: compositeId,
       user_id: uid,
@@ -273,8 +348,12 @@ export async function unlockCvView(
     { onConflict: 'id' }
   )
 
+  if (upsertError) {
+    throw new HttpError(500, `Failed to record unlock: ${upsertError.message}`)
+  }
+
   // Record audit transaction
-  await supabase.from('credit_transactions').insert({
+  const { error: txError } = await supabase.from('credit_transactions').insert({
     id: randomUUID(),
     user_id: uid,
     amount: -VIEW_COST,
@@ -284,6 +363,10 @@ export async function unlockCvView(
     description: `Viewed details of candidate${candidateName ? ` "${candidateName}"` : ''}`,
     created_at: new Date().toISOString(),
   })
+
+  if (txError) {
+    console.error('[Supabase Credits] Failed to log view_cost transaction:', txError.message)
+  }
 
   return { credits: newCredits, alreadyUnlocked: false }
 }
@@ -320,48 +403,46 @@ export async function unlockCvDownload(
     }
   }
 
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    throwMappedRpcError(rpcError)
+  }
+
   // 2. Direct table fallback if RPC is not installed
   const compositeId = `${uid}_${cvId}`
-  const { data: existingUnlock } = await supabase
+  const { data: existingUnlock, error: unlockReadError } = await supabase
     .from('user_unlocked_cvs')
     .select('unlocked_view, unlocked_download, owner_rewarded')
     .eq('id', compositeId)
     .maybeSingle()
 
-  const currentCredits = await getUserCredits(uid)
+  if (unlockReadError) {
+    throw new HttpError(500, `Failed to verify download unlock status: ${unlockReadError.message}`)
+  }
 
   // If already unlocked for download, allow unlimited re-download
   if (existingUnlock?.unlocked_download) {
+    const currentCredits = await getUserCredits(uid)
     return { credits: currentCredits, alreadyUnlocked: true, ownerRewarded: false }
   }
 
-  if (currentCredits < DOWNLOAD_COST) {
-    throw new HttpError(
-      402,
-      `Insufficient credits. Downloading this CV requires ${DOWNLOAD_COST} credits (Current balance: ${currentCredits}).`
-    )
-  }
-
-  const newCredits = currentCredits - DOWNLOAD_COST
-
-  // Deduct from downloader
-  await supabase
-    .from('user_credits')
-    .update({ credits: newCredits, updated_at: new Date().toISOString() })
-    .eq('user_id', uid)
+  const newCredits = await adjustCreditsWithCas(uid, (currentCredits) => {
+    if (currentCredits < DOWNLOAD_COST) {
+      return {
+        delta: 0,
+        errorOnInsufficient: `Insufficient credits. Downloading this CV requires ${DOWNLOAD_COST} credits (Current balance: ${currentCredits}).`,
+      }
+    }
+    return { delta: -DOWNLOAD_COST }
+  })
 
   // Reward owner (+1 credit once)
   let ownerRewarded = false
   if (cvOwnerId && cvOwnerId !== uid && !existingUnlock?.owner_rewarded) {
-    const ownerCurrentCredits = await getUserCredits(cvOwnerId)
-    const ownerNewCredits = ownerCurrentCredits + DOWNLOAD_OWNER_REWARD
+    const ownerNewCredits = await adjustCreditsWithCas(cvOwnerId, () => ({
+      delta: DOWNLOAD_OWNER_REWARD,
+    }))
 
-    await supabase
-      .from('user_credits')
-      .update({ credits: ownerNewCredits, updated_at: new Date().toISOString() })
-      .eq('user_id', cvOwnerId)
-
-    await supabase.from('credit_transactions').insert({
+    const { error: ownerTxError } = await supabase.from('credit_transactions').insert({
       id: randomUUID(),
       user_id: cvOwnerId,
       amount: DOWNLOAD_OWNER_REWARD,
@@ -373,11 +454,15 @@ export async function unlockCvDownload(
       created_at: new Date().toISOString(),
     })
 
+    if (ownerTxError) {
+      console.error('[Supabase Credits] Failed to log download_reward transaction:', ownerTxError.message)
+    }
+
     ownerRewarded = true
   }
 
   // Upsert unlock record with view + download unlocked and ownerRewarded
-  await supabase.from('user_unlocked_cvs').upsert(
+  const { error: upsertError } = await supabase.from('user_unlocked_cvs').upsert(
     {
       id: compositeId,
       user_id: uid,
@@ -390,8 +475,12 @@ export async function unlockCvDownload(
     { onConflict: 'id' }
   )
 
+  if (upsertError) {
+    throw new HttpError(500, `Failed to record download unlock: ${upsertError.message}`)
+  }
+
   // Record downloader transaction
-  await supabase.from('credit_transactions').insert({
+  const { error: txError } = await supabase.from('credit_transactions').insert({
     id: randomUUID(),
     user_id: uid,
     amount: -DOWNLOAD_COST,
@@ -401,6 +490,10 @@ export async function unlockCvDownload(
     description: `Unlocked and downloaded CV${candidateName ? ` "${candidateName}"` : ''}`,
     created_at: new Date().toISOString(),
   })
+
+  if (txError) {
+    console.error('[Supabase Credits] Failed to log download_cost transaction:', txError.message)
+  }
 
   return { credits: newCredits, alreadyUnlocked: false, ownerRewarded }
 }
@@ -414,17 +507,10 @@ export async function rewardCvUpload(
   cvId: string,
   fileName: string
 ): Promise<number> {
-  const currentCredits = await getUserCredits(uid)
-  const newCredits = currentCredits + UPLOAD_REWARD
-
+  const newCredits = await adjustCreditsWithCas(uid, () => ({ delta: UPLOAD_REWARD }))
   const compositeId = `${uid}_${cvId}`
 
-  // Execute credit update, owner unlock upsert, and transaction audit log concurrently
-  await Promise.all([
-    supabase
-      .from('user_credits')
-      .update({ credits: newCredits, updated_at: new Date().toISOString() })
-      .eq('user_id', uid),
+  const [unlockRes, txRes] = await Promise.all([
     supabase.from('user_unlocked_cvs').upsert(
       {
         id: compositeId,
@@ -448,6 +534,13 @@ export async function rewardCvUpload(
     }),
   ])
 
+  if (unlockRes.error) {
+    console.error('[Supabase Credits] Failed to upsert owner unlock:', unlockRes.error.message)
+  }
+  if (txRes.error) {
+    console.error('[Supabase Credits] Failed to log upload_reward transaction:', txRes.error.message)
+  }
+
   return newCredits
 }
 
@@ -460,32 +553,30 @@ export async function deductCvDeleteReward(
   cvId: string,
   fileName: string
 ): Promise<number> {
-  const currentCredits = await getUserCredits(uid)
-  if (currentCredits < UPLOAD_REWARD) {
-    throw new HttpError(
-      402,
-      `Cannot delete "${fileName}". You have 0 coins remaining. A minimum of 1 coin is required to revoke the upload reward.`
-    )
+  const newCredits = await adjustCreditsWithCas(uid, (currentCredits) => {
+    if (currentCredits < UPLOAD_REWARD) {
+      return {
+        delta: 0,
+        errorOnInsufficient: `Cannot delete "${fileName}". You have 0 coins remaining. A minimum of 1 coin is required to revoke the upload reward.`,
+      }
+    }
+    return { delta: -UPLOAD_REWARD }
+  })
+
+  const { error: txError } = await supabase.from('credit_transactions').insert({
+    id: randomUUID(),
+    user_id: uid,
+    amount: -UPLOAD_REWARD,
+    balance_after: newCredits,
+    type: 'delete_deduction',
+    cv_id: cvId,
+    description: `Deducted 1 coin for deleting CV: ${fileName}`,
+    created_at: new Date().toISOString(),
+  })
+
+  if (txError) {
+    console.error('[Supabase Credits] Failed to log delete_deduction transaction:', txError.message)
   }
-
-  const newCredits = currentCredits - UPLOAD_REWARD
-
-  await Promise.all([
-    supabase
-      .from('user_credits')
-      .update({ credits: newCredits, updated_at: new Date().toISOString() })
-      .eq('user_id', uid),
-    supabase.from('credit_transactions').insert({
-      id: randomUUID(),
-      user_id: uid,
-      amount: -UPLOAD_REWARD,
-      balance_after: newCredits,
-      type: 'delete_deduction',
-      cv_id: cvId,
-      description: `Deducted 1 coin for deleting CV: ${fileName}`,
-      created_at: new Date().toISOString(),
-    }),
-  ])
 
   return newCredits
 }
@@ -499,26 +590,26 @@ export async function clawbackOwnerUploadRewardOnAdminDelete(
   cvId: string,
   fileName: string
 ): Promise<void> {
-  const currentCredits = await getUserCredits(ownerUid)
-  const deduction = Math.min(currentCredits, UPLOAD_REWARD)
-  const newCredits = currentCredits - deduction
+  let appliedDeduction = 0
+  const newCredits = await adjustCreditsWithCas(ownerUid, (currentCredits) => {
+    appliedDeduction = Math.min(currentCredits, UPLOAD_REWARD)
+    return { delta: -appliedDeduction }
+  })
 
-  await Promise.all([
-    supabase
-      .from('user_credits')
-      .update({ credits: newCredits, updated_at: new Date().toISOString() })
-      .eq('user_id', ownerUid),
-    supabase.from('credit_transactions').insert({
-      id: randomUUID(),
-      user_id: ownerUid,
-      amount: -deduction,
-      balance_after: newCredits,
-      type: 'delete_deduction',
-      cv_id: cvId,
-      description: `Deducted 1 coin for admin deletion of CV: ${fileName}`,
-      created_at: new Date().toISOString(),
-    }),
-  ])
+  const { error: txError } = await supabase.from('credit_transactions').insert({
+    id: randomUUID(),
+    user_id: ownerUid,
+    amount: -appliedDeduction,
+    balance_after: newCredits,
+    type: 'delete_deduction',
+    cv_id: cvId,
+    description: `Deducted ${appliedDeduction} coin for admin deletion of CV: ${fileName}`,
+    created_at: new Date().toISOString(),
+  })
+
+  if (txError) {
+    console.error('[Supabase Credits] Failed to log admin delete_deduction:', txError.message)
+  }
 }
 
 /**
@@ -537,13 +628,7 @@ export async function topupCredits(
     throw new HttpError(400, 'Maximum test top-up limit is 1,000 coins.')
   }
 
-  const currentCredits = await getUserCredits(uid)
-  const newCredits = currentCredits + amount
-
-  await supabase
-    .from('user_credits')
-    .update({ credits: newCredits, updated_at: new Date().toISOString() })
-    .eq('user_id', uid)
+  const newCredits = await adjustCreditsWithCas(uid, () => ({ delta: amount }))
 
   const txData: CreditTransaction = {
     id: randomUUID(),
@@ -555,7 +640,7 @@ export async function topupCredits(
     createdAt: new Date().toISOString(),
   }
 
-  await supabase.from('credit_transactions').insert({
+  const { error: txError } = await supabase.from('credit_transactions').insert({
     id: txData.id,
     user_id: uid,
     amount,
@@ -564,6 +649,10 @@ export async function topupCredits(
     description: txData.description,
     created_at: txData.createdAt,
   })
+
+  if (txError) {
+    console.error('[Supabase Credits] Failed to log topup transaction:', txError.message)
+  }
 
   return { credits: newCredits, transaction: txData }
 }

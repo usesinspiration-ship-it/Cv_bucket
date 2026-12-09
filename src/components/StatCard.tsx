@@ -4,12 +4,14 @@ export function StatCard({
   icon,
   label,
   value,
+  sublabel,
   trend,
   tone = 'brand',
 }: {
   icon: ReactNode
   label: string
   value: string
+  sublabel?: string
   trend?: {
     value: string
     positive: boolean
@@ -17,9 +19,7 @@ export function StatCard({
   tone?: 'brand' | 'accent' | 'neutral'
 }) {
   return (
-    <div className="glass-panel group relative overflow-hidden p-6 transition-all duration-300 hover:-translate-y-1 hover:shadow-card">
-      <div className="absolute -right-4 -top-4 h-24 w-24 rounded-full bg-brand-500/5 transition-transform duration-500 group-hover:scale-150" />
-
+    <div className="glass-panel relative overflow-hidden p-6">
       <div className="flex items-start justify-between">
         <div
           className={`rounded-2xl p-3 shadow-sm ring-1 ring-inset ${
@@ -45,9 +45,10 @@ export function StatCard({
       </div>
 
       <div className="mt-5">
-        <p className="text-xs font-bold uppercase tracking-wider text-slate-400">{label}</p>
+        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</p>
         <div className="mt-1 flex items-baseline gap-2">
           <p className="font-display text-3xl font-bold text-slate-900">{value}</p>
+          {sublabel && <span className="text-xs font-semibold text-slate-500">{sublabel}</span>}
         </div>
       </div>
     </div>

@@ -45,32 +45,32 @@ export function LoginPage() {
   }
 
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden px-2 py-12 sm:px-3 lg:px-5">
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden px-4 py-10 sm:px-6 lg:px-8">
       <div className="absolute inset-0 z-0">
         <div className="absolute inset-0 bg-mesh opacity-40" />
-        <div className="absolute left-[-10%] top-[-10%] h-[40%] w-[40%] rounded-full bg-brand-500/10 blur-[120px] animate-pulse-subtle" />
+        <div className="absolute left-[-10%] top-[-10%] h-[40%] w-[40%] rounded-full bg-brand-500/10 blur-[120px] animate-pulse-subtle motion-reduce:animate-none" />
         <div className="absolute bottom-[-10%] right-[-10%] h-[40%] w-[40%] rounded-full bg-orange-500/10 blur-[120px]" />
       </div>
 
       <div className="relative z-10 grid w-full max-w-[1600px] gap-8 lg:grid-cols-[1.2fr_0.8fr]">
-        <section className="glass-panel group overflow-hidden border-none p-10 shadow-panel transition-all duration-500 hover:shadow-glow lg:p-16">
-          <div className="inline-flex items-center gap-2 rounded-full bg-brand-500/10 px-4 py-2 text-[11px] font-black uppercase tracking-[0.2em] text-brand-700 shadow-sm ring-1 ring-inset ring-brand-500/20">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-brand-500" />
+        <section className="glass-panel order-last lg:order-first group overflow-hidden border-none p-8 shadow-panel transition-all duration-500 hover:shadow-glow sm:p-10 lg:p-16">
+          <div className="inline-flex items-center gap-2 rounded-full bg-brand-500/10 px-4 py-2 text-[11px] font-extrabold uppercase tracking-[0.2em] text-brand-700 shadow-sm ring-1 ring-inset ring-brand-500/20">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-brand-500 motion-reduce:animate-none" aria-hidden="true" />
             Jobusiness v2.0
           </div>
-          <h1 className="mt-8 max-w-2xl font-display text-5xl font-black leading-[1.1] tracking-tight text-slate-900 sm:text-6xl">
+          <h1 className="mt-6 max-w-2xl font-display text-4xl font-bold leading-[1.1] tracking-tight text-slate-900 sm:mt-8 sm:text-5xl lg:text-6xl">
             Intelligent pipeline for{' '}
             <span className="bg-gradient-to-r from-brand-600 to-emerald-500 bg-clip-text text-transparent">
               high-volume
             </span>{' '}
             hiring.
           </h1>
-          <p className="mt-8 max-w-xl text-lg font-medium leading-relaxed text-slate-500/90">
+          <p className="mt-6 max-w-xl text-base font-medium leading-relaxed text-slate-600 sm:mt-8 sm:text-lg">
             Securely upload, parse, and index candidate resumes. Find top talent in seconds with our
             deep extraction engine.
           </p>
 
-          <div className="mt-16 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-10 grid gap-6 sm:mt-16 md:grid-cols-2 lg:grid-cols-3">
             <PromoCard
               icon={
                 <div className="h-5 w-5 text-brand-600">
@@ -101,27 +101,41 @@ export function LoginPage() {
           </div>
         </section>
 
-        <section className="glass-panel flex flex-col items-stretch border-none p-10 shadow-panel sm:p-12">
-          <div className="flex rounded-2xl bg-slate-100/80 p-1.5 shadow-inner ring-1 ring-inset ring-slate-200/50">
+        <section className="glass-panel order-first lg:order-last flex flex-col items-stretch border-none p-8 shadow-panel sm:p-12">
+          <div
+            role="tablist"
+            aria-label="Authentication mode"
+            className="flex rounded-2xl bg-slate-100/80 p-1.5 shadow-inner ring-1 ring-inset ring-slate-200/50"
+          >
             <button
               type="button"
-              className={`flex-1 rounded-xl py-2.5 text-sm font-bold tracking-tight transition-all duration-300 ${
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={`flex-1 rounded-xl py-2.5 text-sm font-bold tracking-tight transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 ${
                 mode === 'login'
                   ? 'bg-white text-slate-900 shadow-md ring-1 ring-slate-200/50'
-                  : 'text-slate-500 hover:text-slate-700'
+                  : 'text-slate-600 hover:text-slate-800'
               }`}
-              onClick={() => setMode('login')}
+              onClick={() => {
+                setMode('login')
+                setError('')
+              }}
             >
               Sign In
             </button>
             <button
               type="button"
-              className={`flex-1 rounded-xl py-2.5 text-sm font-bold tracking-tight transition-all duration-300 ${
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={`flex-1 rounded-xl py-2.5 text-sm font-bold tracking-tight transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 ${
                 mode === 'register'
                   ? 'bg-white text-slate-900 shadow-md ring-1 ring-slate-200/50'
-                  : 'text-slate-500 hover:text-slate-700'
+                  : 'text-slate-600 hover:text-slate-800'
               }`}
-              onClick={() => setMode('register')}
+              onClick={() => {
+                setMode('register')
+                setError('')
+              }}
             >
               Create Account
             </button>
@@ -131,21 +145,22 @@ export function LoginPage() {
             <h2 className="font-display text-4xl font-bold text-slate-900">
               {mode === 'login' ? 'Welcome back.' : 'Join Jobusiness.'}
             </h2>
-            <p className="mt-3 text-sm font-medium text-slate-400">
+            <p className="mt-3 text-sm font-medium text-slate-500">
               {mode === 'login'
                 ? 'Sign in with your email and password.'
                 : 'Create your account and set your name to get started.'}
             </p>
           </div>
 
-          <form className="mt-10 space-y-5" onSubmit={handleSubmit}>
+          <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
             {mode === 'register' && (
               <div className="space-y-2 animate-fade-in">
-                <label className="flex items-center gap-2 px-1 text-xs font-black uppercase tracking-wider text-slate-400">
-                  <User className="h-3.5 w-3.5" />
+                <label htmlFor="login-name" className="flex items-center gap-2 px-1 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                  <User className="h-3.5 w-3.5" aria-hidden="true" />
                   Full Name
                 </label>
                 <input
+                  id="login-name"
                   className="field"
                   type="text"
                   autoComplete="name"
@@ -158,11 +173,12 @@ export function LoginPage() {
             )}
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 px-1 text-xs font-black uppercase tracking-wider text-slate-400">
-                <Mail className="h-3.5 w-3.5" />
+              <label htmlFor="login-email" className="flex items-center gap-2 px-1 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
                 Email Address
               </label>
               <input
+                id="login-email"
                 className="field"
                 type="email"
                 autoComplete="email"
@@ -174,11 +190,12 @@ export function LoginPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 px-1 text-xs font-black uppercase tracking-wider text-slate-400">
-                <LockKeyhole className="h-3.5 w-3.5" />
+              <label htmlFor="login-password" className="flex items-center gap-2 px-1 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                <LockKeyhole className="h-3.5 w-3.5" aria-hidden="true" />
                 Password
               </label>
               <input
+                id="login-password"
                 className="field"
                 type="password"
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -191,8 +208,11 @@ export function LoginPage() {
             </div>
 
             {error && (
-              <div className="flex items-center gap-3 rounded-2xl bg-rose-50 px-4 py-4 text-sm font-bold text-rose-600 ring-1 ring-inset ring-rose-200/50 animate-fade-in">
-                <AlertCircle className="h-5 w-5 shrink-0" />
+              <div
+                role="alert"
+                className="flex items-center gap-3 rounded-2xl bg-rose-50 px-4 py-4 text-sm font-bold text-rose-700 ring-1 ring-inset ring-rose-200/50 animate-fade-in"
+              >
+                <AlertCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span>{error}</span>
               </div>
             )}
@@ -209,12 +229,12 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="my-10 flex items-center gap-4">
-            <div className="h-px flex-1 bg-slate-100/80" />
-            <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-300">
+          <div className="my-8 flex items-center gap-4">
+            <div className="h-px flex-1 bg-slate-200/80" />
+            <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-500">
               Fast Pass
             </span>
-            <div className="h-px flex-1 bg-slate-100/80" />
+            <div className="h-px flex-1 bg-slate-200/80" />
           </div>
 
           <button
@@ -237,7 +257,7 @@ export function LoginPage() {
           >
             <div className="absolute inset-0 bg-gradient-to-r from-brand-50 to-emerald-50 opacity-0 transition-opacity group-hover:opacity-100" />
             <span className="relative flex items-center gap-2">
-              <svg className="h-4 w-4" viewBox="0 0 24 24">
+              <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   fill="currentColor"
                   d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -271,7 +291,7 @@ function PromoCard({ icon, title, text }: { icon: React.ReactNode; title: string
         {icon}
       </div>
       <p className="font-display font-bold text-slate-900">{title}</p>
-      <p className="mt-2 text-xs font-bold leading-relaxed text-slate-400">{text}</p>
+      <p className="mt-2 text-xs font-semibold leading-relaxed text-slate-600">{text}</p>
     </div>
   )
 }

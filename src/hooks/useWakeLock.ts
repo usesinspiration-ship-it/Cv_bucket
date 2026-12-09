@@ -1,32 +1,45 @@
 import { useEffect, useRef, useCallback } from 'react'
 
-export function useWakeLock(enabled: boolean) {
-  const wakeLockRef = useRef<any>(null)
+interface WakeLockSentinelLike {
+  released?: boolean
+  release: () => Promise<void>
+}
 
-  const requestWakeLock = useCallback(async () => {
-    if ('wakeLock' in navigator) {
+export function useWakeLock(enabled: boolean) {
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null)
+  const enabledRef = useRef(enabled)
+
+  const releaseWakeLock = useCallback(async () => {
+    const sentinel = wakeLockRef.current
+    wakeLockRef.current = null
+    if (sentinel && !sentinel.released) {
       try {
-        wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
-        console.log('🔒 Screen Wake Lock is active')
-      } catch (err: any) {
-        console.warn(`Failed to request Wake Lock: ${err.name}, ${err.message}`)
+        await sentinel.release()
+      } catch (err) {
+        console.error('Failed to release Wake Lock:', err)
       }
     }
   }, [])
 
-  const releaseWakeLock = useCallback(async () => {
-    if (wakeLockRef.current) {
-      try {
-        await wakeLockRef.current.release()
-        wakeLockRef.current = null
-        console.log('🔓 Screen Wake Lock was released')
-      } catch (err: any) {
-        console.error(`Failed to release Wake Lock: ${err.name}, ${err.message}`)
+  const requestWakeLock = useCallback(async () => {
+    if (!enabledRef.current || !('wakeLock' in navigator)) return
+    try {
+      const sentinel = await (navigator as unknown as {
+        wakeLock: { request: (type: 'screen') => Promise<WakeLockSentinelLike> }
+      }).wakeLock.request('screen')
+
+      if (!enabledRef.current) {
+        await sentinel.release().catch(() => undefined)
+        return
       }
+      wakeLockRef.current = sentinel
+    } catch (err) {
+      console.warn('Failed to request Wake Lock:', err)
     }
   }, [])
 
   useEffect(() => {
+    enabledRef.current = enabled
     if (enabled) {
       requestWakeLock()
     } else {
@@ -41,7 +54,11 @@ export function useWakeLock(enabled: boolean) {
   // Re-request wake lock if tab becomes visible again
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (enabled && wakeLockRef.current !== null && document.visibilityState === 'visible') {
+      if (
+        enabledRef.current &&
+        document.visibilityState === 'visible' &&
+        (!wakeLockRef.current || wakeLockRef.current.released)
+      ) {
         requestWakeLock()
       }
     }
@@ -50,5 +67,5 @@ export function useWakeLock(enabled: boolean) {
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [enabled, requestWakeLock])
+  }, [requestWakeLock])
 }

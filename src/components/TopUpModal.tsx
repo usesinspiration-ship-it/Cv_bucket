@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, Coins, History, Loader2, Sparkles, X, Zap } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { getApiError, getWalletTransactions, topupCredits } from '../services/api'
@@ -27,39 +28,65 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   const [error, setError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const currentCredits = profile?.credits ?? 10
+  const currentCredits = profile?.credits ?? 0
+
+  const loadHistory = useCallback(async (signal?: AbortSignal) => {
+    if (!user) return
+    setHistoryLoading(true)
+    try {
+      const token = await user.getIdToken()
+      const res = await getWalletTransactions(token, signal)
+      if (!signal?.aborted) {
+        setTransactions(res.transactions || [])
+      }
+    } catch (err) {
+      if (!signal?.aborted) {
+        console.error('Failed to load transaction history:', err)
+        setError(getApiError(err))
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setHistoryLoading(false)
+      }
+    }
+  }, [user])
 
   useEffect(() => {
     if (!isOpen) {
       setError('')
       setSuccessMsg('')
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current)
+        successTimerRef.current = null
+      }
       return
     }
     if (activeTab === 'history') {
-      loadHistory()
+      const controller = new AbortController()
+      void loadHistory(controller.signal)
+      return () => controller.abort()
     }
-  }, [isOpen, activeTab])
+  }, [isOpen, activeTab, loadHistory])
 
-  async function loadHistory() {
-    if (!user) return
-    setHistoryLoading(true)
-    try {
-      const token = await user.getIdToken()
-      const res = await getWalletTransactions(token)
-      setTransactions(res.transactions || [])
-    } catch (err) {
-      console.error('Failed to load transaction history:', err)
-    } finally {
-      setHistoryLoading(false)
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current)
+      }
     }
-  }
+  }, [])
 
   async function handleTopUp() {
     if (!user || loading) return
     setLoading(true)
     setError('')
     setSuccessMsg('')
+    if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current)
+      successTimerRef.current = null
+    }
 
     try {
       const token = await user.getIdToken()
@@ -67,8 +94,9 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
       setCredits(res.credits)
       setSuccessMsg(`Successfully added ${selectedCoins} coins to your wallet!`)
       onSuccess?.(res.credits)
-      setTimeout(() => {
+      successTimerRef.current = setTimeout(() => {
         setSuccessMsg('')
+        successTimerRef.current = null
       }, 4000)
     } catch (err) {
       setError(getApiError(err))
@@ -77,24 +105,60 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
     }
   }
 
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const selectedPackage = PACKAGES.find((p) => p.coins === selectedCoins) ?? PACKAGES[1]
+
+  useEffect(() => {
+    if (!isOpen) return
+    previousFocusRef.current = document.activeElement as HTMLElement | null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const frameId = requestAnimationFrame(() => {
+      closeBtnRef.current?.focus()
+    })
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      cancelAnimationFrame(frameId)
+      window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = prevOverflow
+      previousFocusRef.current?.focus?.()
+    }
+  }, [isOpen, loading, onClose])
+
   if (!isOpen) return null
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-100 flex flex-col max-h-[90vh]">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose()
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="topup-modal-title"
+        className="relative w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-100 flex flex-col max-h-[90vh] animate-scale-in"
+      >
         {/* Header */}
         <div className="relative overflow-hidden bg-gradient-to-br from-amber-500 via-amber-600 to-amber-700 px-6 py-6 text-white">
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            className="absolute top-4 right-4 rounded-full bg-white/10 p-1.5 text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+            disabled={loading}
+            className="absolute top-4 right-4 z-10 rounded-full bg-white/10 p-1.5 text-white/90 transition-colors hover:bg-white/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-40"
             aria-label="Close"
           >
             <X className="h-5 w-5" />
           </button>
 
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-amber-200">
-            <Coins className="h-4 w-4" />
+          <div id="topup-modal-title" className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-amber-100">
+            <Coins className="h-4 w-4" aria-hidden="true" />
             Wallet & Coin Economy
           </div>
           <div className="mt-2 flex items-baseline justify-between">
@@ -109,28 +173,32 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
           </div>
 
           {/* Navigation Tabs */}
-          <div className="mt-4 flex gap-2 border-t border-white/15 pt-3">
+          <div role="tablist" aria-label="Wallet sections" className="mt-4 flex gap-2 border-t border-white/15 pt-3">
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'topup'}
               onClick={() => setActiveTab('topup')}
-              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition-all ${
+              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
                 activeTab === 'topup'
                   ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-white/80 hover:bg-white/10'
+                  : 'text-white/85 hover:bg-white/10'
               }`}
             >
               Top Up Coins
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'history'}
               onClick={() => setActiveTab('history')}
-              className={`flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
                 activeTab === 'history'
                   ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-white/80 hover:bg-white/10'
+                  : 'text-white/85 hover:bg-white/10'
               }`}
             >
-              <History className="h-3.5 w-3.5" />
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
               Ledger History
             </button>
           </div>
@@ -139,14 +207,14 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {error && (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-700">
+            <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-700">
               {error}
             </div>
           )}
 
           {successMsg && (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-              <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+            <div role="status" aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+              <Check className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
               {successMsg}
             </div>
           )}
@@ -154,7 +222,7 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
           {activeTab === 'topup' ? (
             <div className="space-y-4">
               <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   Select Coin Package
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -162,21 +230,26 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
                     <button
                       key={pkg.coins}
                       type="button"
+                      aria-pressed={selectedCoins === pkg.coins}
                       onClick={() => setSelectedCoins(pkg.coins)}
-                      className={`relative flex flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all ${
+                      className={`relative flex flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
                         selectedCoins === pkg.coins
                           ? 'border-amber-500 bg-amber-50/50 shadow-md ring-2 ring-amber-500/20'
                           : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50'
                       }`}
                     >
-                      {pkg.popular && (
-                        <span className="absolute -top-2 rounded-full bg-amber-500 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white">
-                          Popular
+                      {pkg.popular ? (
+                        <span className="absolute -top-2 rounded-full bg-amber-500 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white">
+                          Popular • {pkg.tag}
+                        </span>
+                      ) : (
+                        <span className="mb-1 rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-600">
+                          {pkg.tag}
                         </span>
                       )}
-                      <p className="text-xl font-black text-slate-900">{pkg.coins}</p>
+                      <p className="text-xl font-extrabold text-slate-900">{pkg.coins}</p>
                       <p className="text-[11px] font-bold text-slate-500">Coins</p>
-                      <div className="mt-2 text-xs font-extrabold text-amber-600">{pkg.price}</div>
+                      <div className="mt-2 text-xs font-extrabold text-amber-700">{pkg.price}</div>
                     </button>
                   ))}
                 </div>
@@ -226,13 +299,13 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
                     </>
                   ) : (
                     <>
-                      <Coins className="h-4 w-4" />
-                      Add {selectedCoins} Coins (Test Mode)
+                      <Coins className="h-4 w-4" aria-hidden="true" />
+                      Add {selectedCoins} Coins ({selectedPackage.price})
                     </>
                   )}
                 </button>
-                <p className="mt-2 text-center text-[10px] text-slate-400">
-                  Razorpay payment gateway ready • Test simulator active
+                <p className="mt-2 text-center text-[10px] font-medium text-slate-500">
+                  Instant test credit top-up
                 </p>
               </div>
             </div>
@@ -280,6 +353,7 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

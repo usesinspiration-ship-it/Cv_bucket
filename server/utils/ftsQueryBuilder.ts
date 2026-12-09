@@ -22,6 +22,14 @@ const STOP_WORDS = new Set([
   'specialists', 'professional', 'professionals', 'experienced'
 ])
 
+function toSafeTsTerm(raw: string): string {
+  // Remove characters that break PostgreSQL to_tsquery syntax
+  const cleaned = raw.replace(/['\\:&|!()*<>]/g, '').trim()
+  if (!cleaned) return ''
+  // Quote terms containing non-alphanumeric chars (e.g. '-', '+', '#')
+  return /^[a-z0-9_]+$/.test(cleaned) ? cleaned : `'${cleaned}'`
+}
+
 export function buildFtsQuery(queryText: string): string {
   if (!queryText || !queryText.trim()) return ''
 
@@ -33,30 +41,29 @@ export function buildFtsQuery(queryText: string): string {
     .filter(w => w.length > 0 && !STOP_WORDS.has(w))
 
   if (words.length === 0) {
-    // If all words were stop words, fallback to the original words
+    // If all words were stop words, fallback to sanitized original words
     const fallbackWords = queryText
       .toLowerCase()
+      .replace(/[^a-z0-9+#-]/g, ' ')
       .split(/\s+/)
-      .filter(w => w.length > 0)
-    
+      .map(toSafeTsTerm)
+      .filter(Boolean)
+
     if (fallbackWords.length === 0) return ''
     return fallbackWords.join(' & ')
   }
 
   // Map each word to its synonym TSQuery group
-  const queryGroups = words.map(word => {
-    // Check if we have synonyms for this word
-    const synonyms = SYNONYM_MAP[word]
-    if (synonyms && synonyms.length > 0) {
-      // Return a group: '(word | syn1 | syn2 | ...)'
-      // Note: We use double quotes for phrases with hyphens/spaces to be safe
-      const groupTerms = synonyms.map(s => s.includes(' ') || s.includes('-') ? `'${s}'` : s)
-      return `(${groupTerms.join(' | ')})`
-    }
-    
-    // Fallback: single word
-    return word.includes(' ') || word.includes('-') ? `'${word}'` : word
-  })
+  const queryGroups = words
+    .map(word => {
+      const synonyms = SYNONYM_MAP[word]
+      if (synonyms && synonyms.length > 0) {
+        const groupTerms = synonyms.map(toSafeTsTerm).filter(Boolean)
+        return groupTerms.length > 0 ? `(${groupTerms.join(' | ')})` : ''
+      }
+      return toSafeTsTerm(word)
+    })
+    .filter(Boolean)
 
   // Join groups with '&' for a standard AND search across the concept groups
   return queryGroups.join(' & ')

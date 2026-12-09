@@ -38,9 +38,11 @@ export async function fetchCVs(
 export async function checkDuplicates(
   hashes: string[],
   token: string,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const response = await api.post<{ duplicates: string[] }>('/cvs/check-duplicates', { hashes }, {
     headers: authHeaders(token),
+    signal,
   })
 
   return response.data.duplicates
@@ -74,84 +76,121 @@ export async function updateCV(
   id: string,
   updates: Partial<CVRecord>,
   token: string,
+  signal?: AbortSignal,
 ): Promise<CVRecord> {
   const response = await api.patch<CVRecord>(`/cvs/${id}`, updates, {
     headers: authHeaders(token),
+    signal,
   })
 
   return response.data
 }
 
-export async function deleteCV(id: string, token: string): Promise<{ success: boolean; currentCredits?: number }> {
+export async function deleteCV(
+  id: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ success: boolean; currentCredits?: number }> {
   const response = await api.delete<{ success: boolean; currentCredits?: number }>(`/cvs/${id}`, {
     headers: authHeaders(token),
+    signal,
   })
   return response.data
 }
 
-export async function getCvAccess(id: string, token: string): Promise<CvAccessResponse> {
+export async function getCvAccess(
+  id: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<CvAccessResponse> {
   const response = await api.get<CvAccessResponse>(`/cvs/${id}/access`, {
     headers: authHeaders(token),
+    signal,
   })
   return response.data
 }
 
-export async function unlockCvView(id: string, token: string): Promise<UnlockViewResponse> {
+export async function unlockCvView(
+  id: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<UnlockViewResponse> {
   const response = await api.post<UnlockViewResponse>(
     `/cvs/${id}/unlock-view`,
     {},
     {
       headers: authHeaders(token),
+      signal,
     }
   )
   return response.data
 }
 
-export async function unlockCvDownload(id: string, token: string): Promise<UnlockDownloadResponse> {
+export async function unlockCvDownload(
+  id: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<UnlockDownloadResponse> {
   const response = await api.post<UnlockDownloadResponse>(
     `/cvs/${id}/unlock-download`,
     {},
     {
       headers: authHeaders(token),
+      signal,
     }
   )
   return response.data
 }
 
-export async function getWalletBalance(token: string): Promise<{ credits: number }> {
+export async function getWalletBalance(
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ credits: number }> {
   const response = await api.get<{ credits: number }>('/cvs/credits/balance', {
     headers: authHeaders(token),
+    signal,
   })
   return response.data
 }
 
 export async function topupCredits(
   amount: number,
-  token: string
+  token: string,
+  signal?: AbortSignal,
 ): Promise<{ credits: number; transaction: CreditTransaction }> {
   const response = await api.post<{ credits: number; transaction: CreditTransaction }>(
     '/cvs/credits/topup',
     { amount },
     {
       headers: authHeaders(token),
+      signal,
     }
   )
   return response.data
 }
 
 export async function getWalletTransactions(
-  token: string
+  token: string,
+  signal?: AbortSignal,
 ): Promise<{ transactions: CreditTransaction[] }> {
   const response = await api.get<{ transactions: CreditTransaction[] }>(
     '/cvs/credits/transactions',
     {
       headers: authHeaders(token),
+      signal,
     }
   )
   return response.data
 }
 
 export function getApiError(error: unknown): string {
+  if (
+    axios.isCancel(error) ||
+    (error instanceof Error && (error.name === 'CanceledError' || error.name === 'AbortError'))
+  ) {
+    return 'STALE_REQUEST' // Sentinel for canceled requests
+  }
+
   if (axios.isAxiosError(error)) {
     const responseMessage =
       typeof error.response?.data === 'object' &&
@@ -168,10 +207,6 @@ export function getApiError(error: unknown): string {
     return (
       responseMessage ?? error.message ?? 'Unexpected API request error.'
     )
-  }
-
-  if (error instanceof Error && error.name === 'CanceledError') {
-    return 'STALE_REQUEST' // Sentinel for canceled requests
   }
 
   return error instanceof Error ? error.message : 'Unexpected application error.'

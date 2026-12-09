@@ -1,12 +1,24 @@
-import { AlertTriangle, Copy } from 'lucide-react'
+import { useState } from 'react'
+import { AlertTriangle, Check, Copy } from 'lucide-react'
 
 export function ConfigurationErrorScreen({ message }: { message: string }) {
+  const [copied, setCopied] = useState(false)
   const envTemplate = `VITE_FIREBASE_API_KEY=your_firebase_web_api_key
 VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=your-project-id
 VITE_FIREBASE_STORAGE_BUCKET=your-project.firebasestorage.app
 VITE_FIREBASE_MESSAGING_SENDER_ID=1234567890
 VITE_FIREBASE_APP_ID=1:1234567890:web:abcdef123456`
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(envTemplate)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // Clipboard unavailable
+    }
+  }
 
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-8 sm:px-6">
@@ -24,10 +36,19 @@ VITE_FIREBASE_APP_ID=1:1234567890:web:abcdef123456`
         </div>
 
         <div className="mt-8 rounded-[28px] border border-slate-200 bg-slate-950 p-5 text-sm text-slate-100">
-          <div className="mb-4 flex items-center gap-2 text-slate-300">
-            <Copy className="h-4 w-4" />
-            Create <code className="rounded bg-slate-800 px-2 py-0.5">.env</code> in the project
-            root with:
+          <div className="mb-4 flex items-center justify-between gap-2 text-slate-300">
+            <span>
+              Create <code className="rounded bg-slate-800 px-2 py-0.5">.env</code> in the project
+              root with:
+            </span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
           </div>
           <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs leading-6 text-emerald-200">
             {envTemplate}

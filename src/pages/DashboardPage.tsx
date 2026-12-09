@@ -1,4 +1,4 @@
-import { AlertCircle, FileText, RefreshCw, SearchCheck, TrendingUp, Upload, UserRoundSearch, Users } from 'lucide-react'
+import { AlertCircle, Coins, FileText, RefreshCw, SearchCheck, Upload, UserRoundSearch, Users } from 'lucide-react'
 import { StatCard } from '../components/StatCard'
 import { useDeferredValue, useEffect, useCallback, useMemo, useState, useRef } from 'react'
 import { CvDetailPanel } from '../components/CvDetailPanel'
@@ -6,6 +6,8 @@ import { CvTable } from '../components/CvTable'
 import { EmptyState } from '../components/EmptyState'
 import { ProfileMenu } from '../components/ProfileMenu'
 import { CoinBadge } from '../components/CoinBadge'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { TopUpModal } from '../components/TopUpModal'
 import { SearchToolbar } from '../components/SearchToolbar'
 import { UploadCard } from '../components/UploadCard'
 import {
@@ -13,6 +15,7 @@ import {
   type WorkspaceTabItem,
 } from '../components/WorkspaceTabs'
 import { useAuth } from '../hooks/useAuth'
+import { isUnlimitedUser } from '../context/auth-context'
 import { useUploadQueue } from '../hooks/useUploadQueue'
 import { deleteCV, fetchCVs, getApiError, unlockCvDownload } from '../services/api'
 import type { CVRecord, SearchFilters } from '../types/cv'
@@ -33,6 +36,7 @@ type DashboardTab = 'library' | 'upload' | 'review'
 
 export function DashboardPage() {
   const { user, profile, setCredits, refreshProfile } = useAuth()
+  const hasUnlimitedAccess = isUnlimitedUser(profile)
   const [items, setItems] = useState<CVRecord[]>([])
   const [total, setTotal] = useState(0)
   const [selectedCv, setSelectedCv] = useState<CVRecord | null>(null)
@@ -83,24 +87,40 @@ export function DashboardPage() {
   const [globalTotal, setGlobalTotal] = useState(0)
   const [isLimited, setIsLimited] = useState(false)
   const [pendingEdit, setPendingEdit] = useState(false)
-  const [cooldownTime, setCooldownTime] = useState(0)
+  const cooldownUntilRef = useRef(0)
   const [syncing, setSyncing] = useState(false)
-  const [localHistory, setLocalHistory] = useState<{ fileName: string, fileSize: number, timestamp: string }[]>([])
+  const [localHistory, setLocalHistory] = useState<{ fileName: string, fileSize: number, timestamp: string }[]>(() => {
+    try {
+      const saved = localStorage.getItem('cv_upload_history')
+      return saved ? JSON.parse(saved) : []
+    } catch {
+      return []
+    }
+  })
   const { toast, showToast, hideToast } = useToast()
+  const [topUpModalOpen, setTopUpModalOpen] = useState(false)
+  const [confirmState, setConfirmState] = useState<{
+    title: string
+    description: string
+    confirmLabel: string
+    tone: 'danger' | 'warning' | 'brand'
+    hideCancel?: boolean
+    onConfirm: () => void
+  } | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
-  const loadingRef = useRef(false)
+  const loadSeqRef = useRef(0)
 
   const loadCVs = useCallback(async (signal?: AbortSignal, refresh = false) => {
-    if (!user || loadingRef.current) {
+    if (!user) {
       return
     }
 
-    if (Date.now() < cooldownTime) {
+    if (Date.now() < cooldownUntilRef.current) {
       return
     }
 
+    const seq = ++loadSeqRef.current
     setLoading(true)
-    loadingRef.current = true
     setError('')
 
     try {
@@ -117,6 +137,7 @@ export function DashboardPage() {
         signal,
         refresh,
       )
+      if (seq !== loadSeqRef.current) return
 
       const items = response?.items ?? []
       setItems(items)
@@ -130,21 +151,23 @@ export function DashboardPage() {
         null,
       )
     } catch (loadError) {
+      if (seq !== loadSeqRef.current) return
       const msg = getApiError(loadError)
       if (msg === 'STALE_REQUEST') return
-      
+
       setError(msg)
-      
+
       // If it's a quota error, trigger 30s cooldown
       if (msg.includes('Quota Exhausted')) {
-        setCooldownTime(Date.now() + 30000)
+        cooldownUntilRef.current = Date.now() + 30000
       }
     } finally {
-      setLoading(false)
-      loadingRef.current = false
-      setSyncing(false)
+      if (seq === loadSeqRef.current) {
+        setLoading(false)
+        setSyncing(false)
+      }
     }
-  }, [deferredName, deferredQuery, deferredSkill, filters.page, filters.pageSize, user?.uid])
+  }, [deferredName, deferredQuery, deferredSkill, filters.page, filters.pageSize, user])
 
   // Initialize the bulk upload queue hook
   const uploadQueue = useUploadQueue(
@@ -167,14 +190,19 @@ export function DashboardPage() {
       setTotalStorageBytes((current) => current + cv.fileSize)
       setSelectedCv(cv)
 
-      // 3. Update coin balance (+1 coin earned for upload)
-      if ((cv as any).currentCredits !== undefined) {
-        setCredits((cv as any).currentCredits)
-      } else if (profile?.credits !== undefined) {
-        setCredits(profile.credits + 1)
+      // 3. Update coin balance (+1 coin earned for standard roles only)
+      if (!hasUnlimitedAccess) {
+        const serverCredits = (cv as CVRecord & { currentCredits?: number }).currentCredits
+        if (typeof serverCredits === 'number') {
+          setCredits(serverCredits)
+        } else {
+          setCredits((prev) => prev + 1)
+        }
+        showToast(`Uploaded "${cv.fileName}"! +1 Coin earned.`, 'success')
+      } else {
+        showToast(`Uploaded "${cv.fileName}"!`, 'success')
       }
-      showToast(`Uploaded "${cv.fileName}"! +1 Coin earned.`, 'success')
-    }, [filters.pageSize, profile?.credits, setCredits, showToast])
+    }, [filters.pageSize, hasUnlimitedAccess, setCredits, showToast])
   )
 
   // Trigger a full index refresh when the upload queue finishes all items
@@ -191,21 +219,12 @@ export function DashboardPage() {
   // Prevent sleep during uploads
   useWakeLock(uploadQueue.isUploading)
 
-  useEffect(() => {
-    const saved = localStorage.getItem('cv_upload_history')
-    if (saved) {
-      try {
-        setLocalHistory(JSON.parse(saved))
-      } catch {
-        console.error('Failed to parse upload history')
-      }
-    }
-  }, [])
-
   async function handleManualSync() {
-    if (loading || syncing) return
+    if (syncing) return
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = new AbortController()
     setSyncing(true)
-    await loadCVs(undefined, true)
+    await loadCVs(abortControllerRef.current.signal, true)
   }
 
   useEffect(() => {
@@ -216,7 +235,7 @@ export function DashboardPage() {
     abortControllerRef.current = new AbortController()
 
     // Don't even try to load if we are in a quota cooldown
-    if (Date.now() < cooldownTime) {
+    if (Date.now() < cooldownUntilRef.current) {
       return
     }
 
@@ -230,7 +249,7 @@ export function DashboardPage() {
         abortControllerRef.current.abort()
       }
     }
-  }, [loadCVs]) // loadCVs no longer depends on cooldownTime directly in a way that loops
+  }, [loadCVs])
 
   useEffect(() => {
     // Warn user before leaving during upload
@@ -245,34 +264,27 @@ export function DashboardPage() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [uploadQueue.isUploading])
 
-  async function handleDelete(cv: CVRecord) {
+  useEffect(() => {
+    const titles: Record<DashboardTab, string> = {
+      library: 'CV Library • Jobusiness',
+      upload: 'Bulk Upload • Jobusiness',
+      review: selectedCv ? `${selectedCv.name} • Jobusiness` : 'Review CV • Jobusiness',
+    }
+    document.title = titles[activeTab]
+  }, [activeTab, selectedCv])
+
+  async function executeDelete(cv: CVRecord, isOwner: boolean) {
     if (!user) return
-
-    const currentCredits = profile?.credits ?? 10
-    const isOwner = Boolean(cv.isOwner || cv.userId === user.uid)
-
-    // Strictly restrict delete if owner has 0 coins
-    if (isOwner && currentCredits < 1) {
-      alert(`Cannot delete "${cv.fileName}". You have 0 coins remaining. A minimum of 1 coin is required to revoke the upload reward.`)
-      return
-    }
-
-    const confirmMessage = isOwner
-      ? `Delete ${cv.fileName}?\n\nNote: 1 coin awarded for uploading this CV will be deducted from your balance (current: ${currentCredits} coins).`
-      : `Delete ${cv.fileName}?`
-
-    if (!window.confirm(confirmMessage)) {
-      return
-    }
-
     try {
       const token = await user.getIdToken()
       const res = await deleteCV(cv.id, token)
 
-      if (res?.currentCredits !== undefined) {
-        setCredits(res.currentCredits)
-      } else if (isOwner && profile?.credits !== undefined) {
-        setCredits(Math.max(0, profile.credits - 1))
+      if (!hasUnlimitedAccess) {
+        if (res?.currentCredits !== undefined) {
+          setCredits(res.currentCredits)
+        } else if (isOwner) {
+          setCredits((prev) => Math.max(0, prev - 1))
+        }
       }
 
       setItems((current) => current.filter((item) => item.id !== cv.id))
@@ -280,17 +292,51 @@ export function DashboardPage() {
       setTotalStorageBytes((current) => Math.max(0, current - cv.fileSize))
       setSelectedCv((current) => (current?.id === cv.id ? null : current))
       showToast(
-        isOwner
+        isOwner && !hasUnlimitedAccess
           ? `Deleted "${cv.fileName}". 1 coin deducted.`
           : `Deleted "${cv.fileName}".`,
         'info'
       )
-      await loadCVs()
     } catch (deleteError) {
       const msg = getApiError(deleteError)
       setError(msg)
       showToast(msg, 'error')
     }
+  }
+
+  function handleDelete(cv: CVRecord) {
+    if (!user) return
+
+    const currentCredits = profile?.credits ?? 0
+    const isOwner = Boolean(cv.isOwner || cv.userId === user.uid)
+
+    if (!hasUnlimitedAccess && isOwner && currentCredits < 1) {
+      setConfirmState({
+        title: 'Insufficient Coins to Delete',
+        description: `Cannot delete "${cv.fileName}". You have 0 coins remaining, and 1 coin is required to revoke the upload reward.`,
+        confirmLabel: 'Top Up Coins',
+        tone: 'warning',
+        onConfirm: () => {
+          setConfirmState(null)
+          setTopUpModalOpen(true)
+        },
+      })
+      return
+    }
+
+    setConfirmState({
+      title: `Delete "${cv.fileName}"?`,
+      description:
+        isOwner && !hasUnlimitedAccess
+          ? `1 coin awarded for uploading this CV will be deducted from your balance (current: ${currentCredits} coins).`
+          : 'This will permanently remove the CV from the library.',
+      confirmLabel: 'Delete CV',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmState(null)
+        void executeDelete(cv, isOwner)
+      },
+    })
   }
 
   async function handleQuickEdit(cv: CVRecord) {
@@ -299,35 +345,15 @@ export function DashboardPage() {
     setActiveTab('review')
   }
 
-  async function handleDownloadCv(cv: CVRecord) {
+  async function executeDownloadCv(cv: CVRecord) {
     if (!user || downloadingCvId) return
-    const isOwner = Boolean(cv.isOwner || cv.userId === user.uid)
-    const canDownload = Boolean(isOwner || cv.canDownload || cv.hasUnlockedDownload)
-
-    if (canDownload && cv.downloadUrl) {
-      window.open(cv.downloadUrl, '_blank')
-      return
-    }
-
-    // Only prompt for 5 coins if user does NOT already own or have it unlocked
-    if (!canDownload) {
-      const currentCredits = profile?.credits ?? 10
-      if (currentCredits < 5) {
-        alert(`Insufficient coins! Downloading this CV requires 5 coins (current balance: ${currentCredits}). Please top up.`)
-        return
-      }
-
-      const confirmed = window.confirm(
-        `Download ${cv.fileName || 'this CV'} for 5 coins?\n(The uploader will receive 1 coin. You can re-download this CV unlimited times once unlocked.)`
-      )
-      if (!confirmed) return
-    }
-
     setDownloadingCvId(cv.id)
     try {
       const token = await user.getIdToken()
       const res = await unlockCvDownload(cv.id, token)
-      setCredits(res.currentCredits)
+      if (!hasUnlimitedAccess) {
+        setCredits(res.currentCredits)
+      }
       const updated: CVRecord = {
         ...cv,
         downloadUrl: res.downloadUrl,
@@ -343,11 +369,62 @@ export function DashboardPage() {
       if (res.downloadUrl) {
         window.open(res.downloadUrl, '_blank')
       }
+      showToast(
+        hasUnlimitedAccess || res.alreadyUnlocked
+          ? 'Opening CV PDF.'
+          : 'CV unlocked for download! (-5 Coins)',
+        'success'
+      )
     } catch (downloadErr) {
-      setError(getApiError(downloadErr))
+      const msg = getApiError(downloadErr)
+      setError(msg)
+      showToast(msg, 'error')
     } finally {
       setDownloadingCvId(null)
     }
+  }
+
+  function handleDownloadCv(cv: CVRecord) {
+    if (!user || downloadingCvId) return
+    const isOwner = Boolean(cv.isOwner || cv.userId === user.uid)
+    const canDownload = Boolean(hasUnlimitedAccess || isOwner || cv.canDownload || cv.hasUnlockedDownload)
+
+    if (canDownload && cv.downloadUrl) {
+      window.open(cv.downloadUrl, '_blank')
+      return
+    }
+
+    if (!canDownload) {
+      const currentCredits = profile?.credits ?? 0
+      if (currentCredits < 5) {
+        setConfirmState({
+          title: 'Insufficient Coins',
+          description: `Downloading "${cv.fileName}" requires 5 coins (current balance: ${currentCredits} coins).`,
+          confirmLabel: 'Top Up Coins',
+          tone: 'warning',
+          onConfirm: () => {
+            setConfirmState(null)
+            setTopUpModalOpen(true)
+          },
+        })
+        return
+      }
+
+      setConfirmState({
+        title: `Download "${cv.fileName || 'this CV'}"?`,
+        description:
+          'Unlocking this CV PDF costs 5 coins (the uploader receives 1 coin). Once unlocked, you can re-download it unlimited times for free.',
+        confirmLabel: 'Unlock & Download (5 Coins)',
+        tone: 'warning',
+        onConfirm: () => {
+          setConfirmState(null)
+          void executeDownloadCv(cv)
+        },
+      })
+      return
+    }
+
+    void executeDownloadCv(cv)
   }
 
   const totalPages = Math.max(1, Math.ceil(total / filters.pageSize))
@@ -377,61 +454,70 @@ export function DashboardPage() {
   )
 
   return (
-    <main className="min-h-screen px-2 py-4 sm:px-3 lg:px-4">
-      <div className="mx-auto max-w-[1600px] space-y-4">
+    <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1600px] space-y-5">
         <header className="glass-panel border-none p-5 shadow-panel animate-fade-in">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-4">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-600 text-white shadow-lg shadow-brand-600/20">
-                <FileText className="h-6 w-6" />
+                <FileText className="h-6 w-6" aria-hidden="true" />
               </div>
               <div>
-                <h1 className="font-display text-3xl font-black tracking-tight text-slate-900">
+                <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">
                   Jobusiness
                 </h1>
-                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-500">
                   Candidate Intelligence Workspace
                 </p>
               </div>
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <CoinBadge />
-              <button
-                type="button"
-                onClick={handleManualSync}
-                className="btn-secondary h-12 px-5"
-                disabled={loading || syncing}
-              >
-                <RefreshCw className={`h-4 w-4 ${loading || syncing ? 'animate-spin' : ''}`} />
-                {syncing ? 'Syncing...' : 'Sync Data'}
-              </button>
-              <div className="h-10 w-px bg-slate-200 hidden sm:block mx-2" />
+              <div className="flex items-center gap-3">
+                {!hasUnlimitedAccess && <CoinBadge />}
+                <button
+                  type="button"
+                  onClick={handleManualSync}
+                  className="btn-secondary h-11 px-4"
+                  disabled={loading || syncing}
+                >
+                  <RefreshCw className={`h-4 w-4 ${loading || syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  {syncing ? 'Syncing...' : 'Sync Data'}
+                </button>
+              </div>
+              <div className="h-10 w-px bg-slate-200 hidden sm:block mx-1" />
               <ProfileMenu />
             </div>
           </div>
         </header>
 
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 animate-slide-up">
+        <section
+          className={`grid gap-4 sm:grid-cols-2 animate-slide-up ${
+            hasUnlimitedAccess ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+          }`}
+        >
           <StatCard
             label="Total Resumes"
-            value={total.toString()}
+            value={globalTotal.toLocaleString()}
+            sublabel="Indexed"
             icon={<Users className="h-5 w-5" />}
-            trend={{ value: '12%', positive: true }}
           />
           <StatCard
-            label="Verified Talent"
-            value={Math.floor(total * 0.8).toString()}
+            label="Matching Results"
+            value={total.toLocaleString()}
+            sublabel={filters.query || filters.name || filters.skill ? 'Filtered' : 'All'}
             icon={<SearchCheck className="h-5 w-5" />}
             tone="brand"
-            trend={{ value: '5%', positive: true }}
           />
-          <StatCard
-            label="Extraction Rate"
-            value="98.2%"
-            icon={<TrendingUp className="h-5 w-5" />}
-            tone="accent"
-          />
+          {!hasUnlimitedAccess && (
+            <StatCard
+              label="Available Coins"
+              value={typeof profile?.credits === 'number' ? profile.credits.toLocaleString() : '—'}
+              sublabel="Wallet"
+              icon={<Coins className="h-5 w-5" />}
+              tone="accent"
+            />
+          )}
           <StatCard
             label="Storage Used"
             value={formatFileSize(totalStorageBytes)}
@@ -447,8 +533,8 @@ export function DashboardPage() {
         />
 
         {error ? (
-          <div className="glass-panel flex items-start gap-3 border-rose-200 bg-rose-50/80 p-4 text-sm text-rose-700">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div role="alert" className="glass-panel flex items-start gap-3 border-rose-200 bg-rose-50/80 p-4 text-sm font-medium text-rose-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{error}</span>
           </div>
         ) : null}
@@ -520,8 +606,8 @@ export function DashboardPage() {
                 </div>
 
                 {loading ? (
-                  <div className="glass-panel flex min-h-72 items-center justify-center">
-                    <div className="h-12 w-12 animate-spin rounded-full border-4 border-brand-100 border-t-brand-500" />
+                  <div className="glass-panel flex min-h-72 items-center justify-center" role="status" aria-label="Loading resumes">
+                    <div className="h-12 w-12 animate-spin rounded-full border-4 border-brand-100 border-t-brand-500 motion-reduce:animate-none" />
                   </div>
                 ) : items.length > 0 ? (
                   <>
@@ -647,6 +733,21 @@ export function DashboardPage() {
           type={toast?.type ?? 'info'}
           onClose={hideToast}
         />
+
+        <ConfirmDialog
+          isOpen={Boolean(confirmState)}
+          title={confirmState?.title ?? ''}
+          description={confirmState?.description ?? ''}
+          confirmLabel={confirmState?.confirmLabel}
+          tone={confirmState?.tone}
+          hideCancel={confirmState?.hideCancel}
+          onConfirm={() => confirmState?.onConfirm()}
+          onCancel={() => setConfirmState(null)}
+        />
+
+        {!hasUnlimitedAccess && (
+          <TopUpModal isOpen={topUpModalOpen} onClose={() => setTopUpModalOpen(false)} />
+        )}
       </div>
     </main>
   )

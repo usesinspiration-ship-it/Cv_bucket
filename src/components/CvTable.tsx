@@ -1,13 +1,15 @@
-import { Coins, Download, Edit2, Eye, LoaderCircle, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
+import { Coins, Download, Edit2, Eye, LoaderCircle, Lock, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
 import type { CVRecord } from '../types/cv'
 import { formatDate, formatFileSize, highlightText } from '../utils/format'
+import { useAuth } from '../hooks/useAuth'
+import { isUnlimitedUser } from '../context/auth-context'
 
 interface CvTableProps {
   items: CVRecord[]
   selectedId?: string
   query: string
   onSelect: (cv: CVRecord) => void
-  onDelete: (cv: CVRecord) => Promise<void>
+  onDelete: (cv: CVRecord) => void | Promise<void>
   onEdit?: (cv: CVRecord) => void
   onDoubleClick?: (cv: CVRecord) => void
   onDownload?: (cv: CVRecord) => void
@@ -25,22 +27,27 @@ export function CvTable({
   onDownload,
   downloadingCvId,
 }: CvTableProps) {
+  const { profile } = useAuth()
+  const hasUnlimitedAccess = isUnlimitedUser(profile)
+
   return (
     <div className="glass-panel overflow-hidden border-none shadow-panel">
       {/* Mobile Card List */}
       <div className="space-y-3 p-4 md:hidden">
         {items.map((cv) => {
-          const canDownload = Boolean(cv.isOwner || cv.canDownload || cv.hasUnlockedDownload)
-          const canView = Boolean(cv.isOwner || cv.canView || cv.hasUnlockedView || cv.hasUnlockedDownload)
+          const canDownload = Boolean(hasUnlimitedAccess || cv.isOwner || cv.canDownload || cv.hasUnlockedDownload)
+          const canView = Boolean(hasUnlimitedAccess || cv.isOwner || cv.canView || cv.hasUnlockedView || cv.hasUnlockedDownload)
 
           return (
             <article
               key={cv.id}
+              aria-current={selectedId === cv.id ? 'true' : undefined}
               className={`rounded-3xl border p-5 transition-all duration-300 cursor-pointer ${
                 selectedId === cv.id
-                  ? 'border-brand-500/30 bg-brand-500/5 shadow-glow'
+                  ? 'border-brand-500/40 bg-brand-500/5 shadow-glow'
                   : 'border-slate-100 bg-white/50 hover:bg-white hover:shadow-card'
               }`}
+              onClick={() => onSelect(cv)}
               onDoubleClick={() => onDoubleClick?.(cv)}
             >
               <div className="flex items-start justify-between gap-4">
@@ -59,7 +66,7 @@ export function CvTable({
                         Your Upload
                       </span>
                     )}
-                    {!cv.isOwner && canView && (
+                    {!hasUnlimitedAccess && !cv.isOwner && canView && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-brand-600/20">
                         <Sparkles className="h-3 w-3" />
                         Unlocked
@@ -68,13 +75,13 @@ export function CvTable({
                   </div>
 
                   <div className="mt-1 flex flex-col gap-0.5 text-xs text-slate-500">
-                    {cv.relevancy && (
+                    {typeof cv.relevancy === 'number' && cv.relevancy > 0 && (
                       <div className="mb-1.5 w-fit inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700 ring-1 ring-inset ring-emerald-600/10">
                         {cv.relevancy}% Relevancy
                       </div>
                     )}
-                    <span className="font-medium text-slate-400">
-                      uploaded by : - {highlightText(cv.uploaderEmail || 'Unknown', query)}
+                    <span className="font-medium text-slate-500">
+                      Uploaded by {highlightText(cv.uploaderEmail || 'Unknown', query)}
                     </span>
                     <span className="whitespace-nowrap">{formatDate(cv.createdAt)}</span>
                   </div>
@@ -90,7 +97,7 @@ export function CvTable({
                     {formatFileSize(cv.fileSize)}
                   </span>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     onClick={() => onSelect(cv)}
@@ -166,42 +173,70 @@ export function CvTable({
           </thead>
           <tbody className="divide-y divide-slate-100/60 bg-white/40 text-sm">
             {items.map((cv) => {
-              const canDownload = Boolean(cv.isOwner || cv.canDownload || cv.hasUnlockedDownload)
-              const canView = Boolean(cv.isOwner || cv.canView || cv.hasUnlockedView || cv.hasUnlockedDownload)
+              const canDownload = Boolean(hasUnlimitedAccess || cv.isOwner || cv.canDownload || cv.hasUnlockedDownload)
+              const canView = Boolean(hasUnlimitedAccess || cv.isOwner || cv.canView || cv.hasUnlockedView || cv.hasUnlockedDownload)
 
               return (
                 <tr
                   key={cv.id}
-                  className={`group transition-all duration-300 hover:bg-white/80 cursor-pointer ${
-                    selectedId === cv.id ? 'bg-brand-500/5' : ''
+                  aria-current={selectedId === cv.id ? 'true' : undefined}
+                  className={`group transition-all duration-200 hover:bg-white/90 cursor-pointer ${
+                    selectedId === cv.id ? 'bg-brand-500/5 border-l-4 border-l-brand-600' : ''
                   }`}
+                  onClick={() => onSelect(cv)}
                   onDoubleClick={() => onDoubleClick?.(cv)}
                 >
                   <td className="px-6 py-5">
-                    <div className="flex flex-col gap-1">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onSelect(cv)}
-                          className="w-fit text-left text-base font-bold text-slate-900 transition-colors group-hover:text-brand-600"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onSelect(cv)
+                          }}
+                          className="w-fit text-left text-base font-bold text-slate-900 transition-colors group-hover:text-brand-600 focus-visible:outline-none focus-visible:underline"
                         >
                           {highlightText(cv.name || 'Unnamed candidate', query)}
                         </button>
                         {cv.isOwner && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 ring-1 ring-emerald-600/20">
-                            <ShieldCheck className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-600/20">
+                            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                             Your Upload
                           </span>
                         )}
-                        {!cv.isOwner && canView && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[9px] font-bold text-brand-700 ring-1 ring-brand-600/20">
-                            <Sparkles className="h-3 w-3" />
+                        {!hasUnlimitedAccess && !cv.isOwner && canView && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-brand-600/20">
+                            <Sparkles className="h-3 w-3" aria-hidden="true" />
                             Unlocked
                           </span>
                         )}
+                        {!hasUnlimitedAccess && !cv.isOwner && !canView && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-600/20">
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            Locked
+                          </span>
+                        )}
                       </div>
-                      <span className="text-[11px] font-medium text-slate-400">
-                        uploaded by : - {highlightText(cv.uploaderEmail || 'Unknown', query)}
+                      {cv.skills && cv.skills.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {cv.skills.slice(0, 3).map((skill) => (
+                            <span
+                              key={skill}
+                              className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+                            >
+                              {skill}
+                            </span>
+                          ))}
+                          {cv.skills.length > 3 && (
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              +{cv.skills.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Uploaded by {highlightText(cv.uploaderEmail || 'Unknown', query)}
                       </span>
                     </div>
                   </td>
@@ -229,8 +264,8 @@ export function CvTable({
                       </span>
                     </div>
                   </td>
-                  <td className="sticky right-0 z-10 bg-white/90 px-6 py-5 backdrop-blur-sm shadow-[-12px_0_15px_-3px_rgba(15,23,42,0.02)] group-hover:bg-white">
-                    <div className="flex justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+                  <td className="sticky right-0 z-10 bg-white/90 px-6 py-5 backdrop-blur-sm shadow-[-12px_0_15px_-3px_rgba(15,23,42,0.02)] group-hover:bg-white" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex justify-end gap-2 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                       <button
                         type="button"
                         onClick={() => onSelect(cv)}
@@ -265,7 +300,11 @@ export function CvTable({
                             : 'text-amber-600 hover:bg-amber-50 hover:border-amber-200'
                         }`}
                         title={canDownload ? 'Download PDF (Free/Unlocked)' : 'Download PDF (5 Coins)'}
-                        aria-label={`Download ${cv.fileName}`}
+                        aria-label={
+                          canDownload
+                            ? `Download ${cv.fileName}`
+                            : `Unlock and download ${cv.fileName} (5 Coins)`
+                        }
                       >
                         {downloadingCvId === cv.id ? (
                           <LoaderCircle className="h-4 w-4 animate-spin text-slate-500" />

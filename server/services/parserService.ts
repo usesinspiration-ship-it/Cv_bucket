@@ -32,9 +32,10 @@ export async function parseCvBuffer(buffer: Buffer, mimetype?: string, fileName?
     text = doc.getBody()
   } else {
     // PDF using robust pdfjs-dist
+    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null
     try {
       const data = new Uint8Array(buffer)
-      const loadingTask = pdfjsLib.getDocument({ 
+      loadingTask = pdfjsLib.getDocument({ 
         data, 
         useSystemFonts: true 
       })
@@ -52,6 +53,8 @@ export async function parseCvBuffer(buffer: Buffer, mimetype?: string, fileName?
       console.warn('⚠️ [Parser] pdfjs-dist failed to parse PDF (possibly corrupted or image-only):', (pdfError as Error).message)
       text = ''
       isPdfFailed = true
+    } finally {
+      await loadingTask?.destroy().catch(() => undefined)
     }
 
     // If PDF text extraction is empty or sparse (< 250 chars or < 40 words), it's likely a Canva, image, or scanned PDF
@@ -124,7 +127,7 @@ export async function parseCvBuffer(buffer: Buffer, mimetype?: string, fileName?
     (isPdfFailed || text.trim().length < 250 || effectiveWordCount < 40) &&
     (mimetype === 'application/pdf' || fileName?.toLowerCase().endsWith('.pdf'))
 
-  const geminiModels = ['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-flash-latest']
+  const geminiModels = ['gemini-flash-latest']
   for (const modelName of geminiModels) {
     try {
       const model = genAI.getGenerativeModel({ 

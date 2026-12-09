@@ -34,10 +34,11 @@ console.log(`[CORS] Allowed origins: ${[...allowedOrigins].join(', ')}`)
 app.use((req, res, next) => {
   const origin = (req.headers.origin ?? '').replace(/\/$/, '')
 
+  const isLocalDev = process.env.NODE_ENV !== 'production'
   const isAllowed =
     !origin || // same-origin or no-origin requests (curl, server-to-server)
     allowedOrigins.has(origin) ||
-    /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin) // local dev
+    (isLocalDev && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) // local dev only
 
   if (isAllowed && origin) {
     res.setHeader('Access-Control-Allow-Origin', origin)

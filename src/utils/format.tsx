@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 
+const DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+})
+
 export function formatDate(value: string) {
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(value))
+  return DATE_FORMATTER.format(new Date(value))
 }
 
 export function formatFileSize(size: number) {

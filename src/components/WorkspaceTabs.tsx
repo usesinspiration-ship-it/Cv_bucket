@@ -16,16 +16,27 @@ interface WorkspaceTabsProps {
 export function WorkspaceTabs({ tabs, activeTab, onChange }: WorkspaceTabsProps) {
   return (
     <div className="glass-panel p-2">
-      <div className="flex flex-col gap-2 sm:flex-row">
-        {tabs.map((tab) => {
+      <div className="flex flex-col gap-2 sm:flex-row" role="tablist" aria-label="Workspace sections">
+        {tabs.map((tab, index) => {
           const isActive = tab.id === activeTab
 
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => onChange(tab.id)}
-              className={`flex flex-1 items-start gap-3 rounded-[24px] px-4 py-3 text-left transition ${
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  onChange(tabs[(index + 1) % tabs.length].id)
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault()
+                  onChange(tabs[(index - 1 + tabs.length) % tabs.length].id)
+                }
+              }}
+              className={`flex flex-1 items-start gap-3 rounded-[24px] px-4 py-3 text-left transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/20 ${
                 isActive
                   ? 'bg-brand-600 text-white shadow-lg shadow-brand-600/20'
                   : 'bg-white/70 text-slate-700 hover:bg-brand-50 hover:text-brand-800'

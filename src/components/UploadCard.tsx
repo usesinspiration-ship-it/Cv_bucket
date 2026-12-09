@@ -13,8 +13,10 @@ import {
   CopyMinus,
   FileText
 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { formatFileSize, formatDate } from '../utils/format'
+import { useAuth } from '../hooks/useAuth'
+import { isUnlimitedUser } from '../context/auth-context'
 import type { QueueItem, QueueStats } from '../hooks/useUploadQueue'
 
 interface UploadCardProps {
@@ -44,8 +46,11 @@ export function UploadCard({
   history = [],
   onClearHistory,
 }: UploadCardProps) {
+  const { profile } = useAuth()
+  const hasUnlimitedAccess = isUnlimitedUser(profile)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [isDragging, setIsDragging] = useState(false)
+  const [enqueueDragging, setEnqueueDragging] = useState(false)
 
   const submitFiles = (files: FileList | null) => {
     if (!files || files.length === 0) {
@@ -54,34 +59,52 @@ export function UploadCard({
     addFiles(Array.from(files))
   }
 
-  const todayStr = new Date().toISOString().split('T')[0]
-  const todayCount = history.filter((item) =>
-    new Date(item.timestamp).toISOString().split('T')[0] === todayStr
-  ).length
+  const todayCount = useMemo(() => {
+    const todayLocal = new Date().toLocaleDateString()
+    return history.filter(
+      (item) => new Date(item.timestamp).toLocaleDateString() === todayLocal
+    ).length
+  }, [history])
 
   // Calculate total progress across uploadable files
-  const activeQueueFiles = queue.filter(
-    (item) => item.status !== 'skipped' && item.status !== 'failed'
-  )
-  const overallProgress =
-    activeQueueFiles.length > 0
-      ? Math.round(
-          activeQueueFiles.reduce((acc, item) => acc + item.progress, 0) /
-            activeQueueFiles.length
-        )
-      : 0
+  const overallProgress = useMemo(() => {
+    let sum = 0
+    let count = 0
+    for (const item of queue) {
+      if (item.status !== 'skipped' && item.status !== 'failed') {
+        sum += item.progress
+        count++
+      }
+    }
+    return count > 0 ? Math.round(sum / count) : 0
+  }, [queue])
+
+  const historySummary = useMemo(() => {
+    if (history.length === 0) return ''
+    const counts = history.reduce((acc, item) => {
+      const d = new Date(item.timestamp).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      })
+      acc[d] = (acc[d] || 0) + 1
+      return acc
+    }, {} as Record<string, number>)
+    return Object.entries(counts)
+      .map(([date, count]) => `${date}: ${count}`)
+      .join(' • ')
+  }, [history])
 
   return (
     <div className="space-y-6">
       {/* Upload Panel */}
       <div className="glass-panel p-6 border-none shadow-panel animate-fade-in relative overflow-hidden">
         {/* Decorative backdrop glows */}
-        <div className="absolute top-0 right-0 -w-64 -h-64 bg-brand-500/5 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-0 -w-64 -h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute top-0 right-0 w-64 h-64 bg-brand-500/5 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 left-0 w-64 h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
 
         <div className="flex flex-wrap items-start justify-between gap-3 relative z-10">
           <div>
-            <h2 className="font-display text-2xl font-black text-slate-900 tracking-tight">Upload Candidate Resumes</h2>
+            <h2 className="font-display text-2xl font-bold text-slate-900 tracking-tight">Upload Candidate Resumes</h2>
             <p className="mt-1 max-w-xl text-sm text-slate-500 font-medium">
               Parse, index, and query resumes with instant key skill extraction.
             </p>
@@ -105,6 +128,8 @@ export function UploadCard({
           <div
             role="button"
             tabIndex={0}
+            aria-label="Drop CVs here or click to browse"
+            aria-describedby="upload-dropzone-hint"
             onClick={() => inputRef.current?.click()}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
@@ -134,13 +159,13 @@ export function UploadCard({
               setIsDragging(false)
               submitFiles(event.dataTransfer.files)
             }}
-            className={`group mt-6 flex min-h-72 w-full cursor-pointer flex-col items-center justify-center rounded-[2rem] border-2 border-dashed transition-all duration-300 relative z-10 select-none ${
+            className={`group mt-6 flex min-h-72 w-full cursor-pointer flex-col items-center justify-center rounded-[2rem] border-2 border-dashed transition-all duration-300 relative z-10 select-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/20 ${
               isDragging
                 ? 'border-brand-500 bg-brand-50/70 ring-4 ring-brand-500/10 scale-[1.01]'
                 : 'border-slate-200 bg-slate-50/30 hover:border-brand-300 hover:bg-white hover:shadow-glow'
             }`}
           >
-            <div className="pointer-events-none flex flex-col items-center">
+            <div className="pointer-events-none flex flex-col items-center px-4 text-center">
               <div
                 className={`mb-4 flex h-16 w-16 items-center justify-center rounded-2xl transition-all duration-300 ${
                   isDragging
@@ -148,68 +173,79 @@ export function UploadCard({
                     : 'bg-white text-brand-600 shadow-sm group-hover:bg-brand-50 group-hover:scale-105'
                 }`}
               >
-                <UploadCloud className="h-8 w-8 animate-pulse-subtle" />
+                <UploadCloud className="h-8 w-8 motion-safe:animate-pulse-subtle" aria-hidden="true" />
               </div>
-              <p className="text-lg font-black text-slate-900">
+              <p className="text-lg font-extrabold text-slate-900">
                 {isDragging ? 'Drop resumes now!' : 'Drop CVs here or click to browse'}
               </p>
-              <p className="mt-1 text-sm text-slate-500 font-medium">
-                Drop one or thousands of resumes up to 10 MB each
+              <p id="upload-dropzone-hint" className="mt-1 text-sm text-slate-600 font-medium">
+                Drop one or thousands of PDF, DOC, or DOCX resumes up to 10 MB each
               </p>
-              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3.5 py-1 text-xs font-bold text-amber-700 ring-1 ring-inset ring-amber-200 shadow-sm">
-                🪙 Earn +1 Coin for every unique CV uploaded
-              </div>
+              {!hasUnlimitedAccess && (
+                <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3.5 py-1 text-xs font-bold text-amber-800 ring-1 ring-inset ring-amber-200 shadow-sm">
+                  Earn +1 Coin for every unique CV uploaded
+                </div>
+              )}
             </div>
           </div>
         ) : (
           /* Active Queue Manager Dashboard */
           <div className="mt-6 space-y-6 relative z-10">
             {/* Live Queue Progress Banner */}
+            {(() => {
+              const isQueueComplete = !isUploading && !isPaused && stats.processing === 0 && stats.pending === 0
+              return (
             <div className="glass-panel border-none p-5 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white shadow-lg shadow-slate-950/20 relative overflow-hidden rounded-[1.75rem]">
               <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
               
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400">
-                      Bulk Queue Session Active
+                    <span className={`h-2 w-2 rounded-full bg-emerald-400 ${isQueueComplete || isPaused ? '' : 'motion-safe:animate-ping'}`} aria-hidden="true" />
+                    <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-emerald-400">
+                      {isQueueComplete ? 'Batch Finished' : 'Bulk Queue Session Active'}
                     </span>
                   </div>
-                  <h3 className="text-lg font-black tracking-tight">
-                    {isPaused ? 'Session Paused' : 'Processing Uploads...'}
+                  <h3 className="text-lg font-bold tracking-tight">
+                    {isQueueComplete
+                      ? 'Queue Complete'
+                      : isPaused
+                        ? 'Session Paused'
+                        : 'Processing Uploads...'}
                   </h3>
-                  <p className="text-xs text-slate-400 font-medium">
-                    Queue Completion: {stats.completed + stats.skipped} of {stats.total} files ({overallProgress}% complete)
+                  <p className="text-xs text-slate-300 font-medium">
+                    {stats.completed + stats.skipped} of {stats.total} processed ({overallProgress}% active progress)
                   </p>
                 </div>
                 
                 <div className="flex flex-wrap items-center gap-2">
-                  {!isPaused && isUploading ? (
-                    <button
-                      type="button"
-                      onClick={pause}
-                      className="btn-secondary bg-white/10 border-white/5 text-white hover:bg-white/20 h-10 px-4 text-xs font-black uppercase tracking-wider transition-all"
-                    >
-                      <Pause className="h-3.5 w-3.5 mr-1.5" />
-                      Pause Session
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={resume}
-                      className="btn-primary bg-emerald-500 border-none text-white hover:bg-emerald-600 shadow-glow shadow-emerald-500/20 h-10 px-4 text-xs font-black uppercase tracking-wider transition-all"
-                      disabled={stats.pending === 0 && stats.failed === 0}
-                    >
-                      <Play className="h-3.5 w-3.5 mr-1.5" />
-                      Resume Session
-                    </button>
+                  {!isQueueComplete && (
+                    !isPaused && isUploading ? (
+                      <button
+                        type="button"
+                        onClick={pause}
+                        className="btn-secondary bg-white/10 border-white/10 text-white hover:bg-white/20 h-10 px-4 text-xs font-bold uppercase tracking-wider transition-all"
+                      >
+                        <Pause className="h-3.5 w-3.5 mr-1.5" />
+                        Pause Session
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={resume}
+                        className="btn-primary bg-emerald-500 border-none text-white hover:bg-emerald-600 shadow-glow shadow-emerald-500/20 h-10 px-4 text-xs font-bold uppercase tracking-wider transition-all"
+                        disabled={stats.pending === 0 && stats.failed === 0}
+                      >
+                        <Play className="h-3.5 w-3.5 mr-1.5" />
+                        Resume Session
+                      </button>
+                    )
                   )}
                   {stats.failed > 0 && (
                     <button
                       type="button"
                       onClick={retryFailed}
-                      className="btn-secondary bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/25 h-10 px-4 text-xs font-black uppercase tracking-wider transition-all animate-pulse-subtle"
+                      className="btn-secondary bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/25 h-10 px-4 text-xs font-bold uppercase tracking-wider transition-all"
                     >
                       <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
                       Retry Failed
@@ -218,17 +254,37 @@ export function UploadCard({
                   <button
                     type="button"
                     onClick={cancel}
-                    className="btn-secondary bg-rose-500/10 border-rose-500/20 text-rose-300 hover:bg-rose-500/25 h-10 px-4 text-xs font-black uppercase tracking-wider transition-all"
+                    className={`btn-secondary h-10 px-4 text-xs font-bold uppercase tracking-wider transition-all ${
+                      isQueueComplete
+                        ? 'bg-white/15 border-white/15 text-white hover:bg-white/25'
+                        : 'bg-rose-500/10 border-rose-500/20 text-rose-300 hover:bg-rose-500/25'
+                    }`}
                   >
-                    <XCircle className="h-3.5 w-3.5 mr-1.5" />
-                    Cancel Session
+                    {isQueueComplete ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                        Done / Clear Queue
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="h-3.5 w-3.5 mr-1.5" />
+                        Cancel Session
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
 
               {/* Progress Slider Track */}
               <div className="mt-4">
-                <div className="h-2 w-full bg-white/10 rounded-full overflow-hidden border border-white/5">
+                <div
+                  role="progressbar"
+                  aria-label="Overall upload progress"
+                  aria-valuenow={overallProgress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-2 w-full bg-white/10 rounded-full overflow-hidden border border-white/5"
+                >
                   <div
                     className="h-full bg-gradient-to-r from-brand-500 via-emerald-400 to-teal-400 rounded-full transition-all duration-500"
                     style={{ width: `${overallProgress}%` }}
@@ -236,6 +292,8 @@ export function UploadCard({
                 </div>
               </div>
             </div>
+              )
+            })()}
 
             {/* Statistics Cards Grid */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -425,21 +483,33 @@ export function UploadCard({
                 onDragOver={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
+                  if (!enqueueDragging) setEnqueueDragging(true)
                 }}
                 onDragEnter={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
+                  setEnqueueDragging(true)
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setEnqueueDragging(false)
                 }}
                 onDrop={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
+                  setEnqueueDragging(false)
                   submitFiles(e.dataTransfer.files)
                 }}
-                className="w-full btn-secondary h-11 border-dashed hover:border-brand-500 hover:bg-brand-50/30 flex items-center justify-center gap-2 rounded-2xl transition-all"
+                className={`group w-full btn-secondary h-11 border-dashed flex items-center justify-center gap-2 rounded-2xl transition-all ${
+                  enqueueDragging
+                    ? 'border-brand-500 bg-brand-50/70 ring-4 ring-brand-500/10'
+                    : 'hover:border-brand-500 hover:bg-brand-50/30'
+                }`}
               >
-                <UploadCloud className="h-4 w-4 text-slate-500 group-hover:text-brand-500" />
-                <span className="text-xs font-black uppercase tracking-wider text-slate-600">
-                  Enqueue More Files (or drop here)
+                <UploadCloud className="h-4 w-4 text-slate-500 group-hover:text-brand-500" aria-hidden="true" />
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  {enqueueDragging ? 'Drop files to enqueue' : 'Enqueue More Files (or drop here)'}
                 </span>
               </button>
             </div>
@@ -450,7 +520,7 @@ export function UploadCard({
           ref={inputRef}
           type="file"
           multiple
-          accept="application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           className="hidden"
           onChange={(event) => {
             submitFiles(event.target.files)
@@ -467,21 +537,9 @@ export function UploadCard({
               <h3 className="text-sm font-black uppercase tracking-widest text-slate-400">
                 Recent Local History
               </h3>
-              {history.length > 0 && (
+              {historySummary && (
                 <p className="mt-1 text-[10px] font-bold text-slate-400">
-                  Local Summary:{' '}
-                  {Object.entries(
-                    history.reduce((acc, item) => {
-                      const d = new Date(item.timestamp).toLocaleDateString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                      })
-                      acc[d] = (acc[d] || 0) + 1
-                      return acc
-                    }, {} as Record<string, number>)
-                  )
-                    .map(([date, count]) => `${date}: ${count}`)
-                    .join(' • ')}
+                  Local Summary: {historySummary}
                 </p>
               )}
             </div>
@@ -496,7 +554,7 @@ export function UploadCard({
           <div className="grid gap-3 max-h-[340px] overflow-y-auto pr-1">
             {history.map((item, i) => (
               <div
-                key={`${item.timestamp}-${i}`}
+                key={`${item.timestamp}-${item.fileName}-${i}`}
                 className="flex items-center justify-between rounded-2xl bg-white/50 p-4 border border-slate-100 hover:border-brand-200 hover:shadow-sm transition-all"
               >
                 <div className="flex items-center gap-4">

@@ -7,7 +7,7 @@ import { HttpError } from '../utils/httpError.js'
 
 // Simple in-memory cache for user profiles to save Firestore reads
 const profileCache = new Map<string, { profile: any; expires: number }>()
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours (Profile Cache - Manual Reset via refresh=true)
+const CACHE_TTL_MS = 60 * 1000 // 60 seconds (Profile Cache - also invalidated on profile update)
 
 export function invalidateProfileCache(uid: string) {
   profileCache.delete(uid)
@@ -41,9 +41,19 @@ export async function requireAuth(request: Request, _response: Response, next: N
   const idToken = authorization.replace('Bearer ', '')
 
   try {
-    // Burst Guard: Limit to 5 requests per second per token (rough estimation)
+    const decodedToken = await adminAuth.verifyIdToken(idToken)
     const now = Date.now()
-    const rateLimitKey = idToken.slice(-20) // Use a portion of the token as key
+
+    // Burst Guard: Limit to 10 requests per second per authenticated uid
+    if (requestCounts.size > 1000) {
+      for (const [key, entry] of requestCounts.entries()) {
+        if (now - entry.lastReset > 5000) {
+          requestCounts.delete(key)
+        }
+      }
+    }
+
+    const rateLimitKey = decodedToken.uid
     const userLimit = requestCounts.get(rateLimitKey) || { count: 0, lastReset: now }
 
     if (now - userLimit.lastReset > 1000) {
@@ -55,12 +65,10 @@ export async function requireAuth(request: Request, _response: Response, next: N
     requestCounts.set(rateLimitKey, userLimit)
 
     if (userLimit.count > 10) {
-      console.warn(`[Burst Guard] Rate limit exceeded for token ${rateLimitKey.slice(0, 5)}...`)
+      console.warn(`[Burst Guard] Rate limit exceeded for user ${rateLimitKey}`)
       next(new HttpError(429, 'Too many requests. Please slow down.'))
       return
     }
-
-    const decodedToken = await adminAuth.verifyIdToken(idToken)
 
     // Check cache first (Bypass if refresh is requested)
     const forceRefresh = request.query.refresh === 'true'
@@ -111,23 +119,34 @@ export async function requireAuth(request: Request, _response: Response, next: N
         profile = { ...profile, displayName: decodedToken.name }
       }
       
-      // Ensure user credits are initialized in Supabase (10 initial credits on first login)
-      await ensureUserCreditsInitialized(decodedToken.uid)
+      // Ensure user credits are initialized only for standard (non-unlimited) roles
+      const resolvedRole = profile?.role || 'user'
+      if (resolvedRole !== 'admin' && resolvedRole !== 'internal') {
+        await ensureUserCreditsInitialized(decodedToken.uid)
+      }
 
       // Update cache (profile metadata only: role, status, displayName, etc.)
       profileCache.set(decodedToken.uid, { profile, expires: now + CACHE_TTL_MS })
     }
 
-    // Determine admin status (Database first, then .env fallback)
-    const isAdmin = profile?.role === 'admin'
-    const liveCredits = await getUserCredits(decodedToken.uid)
+    // Determine admin / internal unlimited status
+    const role = profile?.role || 'user'
+    const isAdmin = role === 'admin'
+    const hasUnlimitedAccess = isAdmin || role === 'internal'
+    const liveCredits = hasUnlimitedAccess ? 0 : await getUserCredits(decodedToken.uid)
 
     request.authUser = {
       ...decodedToken,
       displayName: profile?.displayName || decodedToken.name || '',
       isAdmin,
-      role: profile?.role || (isAdmin ? 'admin' : 'user'),
+      role,
+      hasUnlimitedAccess,
       status: profile?.status || 'active',
+      permissions: profile?.permissions || {
+        canUpload: true,
+        canDownload: true,
+        canDelete: false,
+      },
       viewLimit: profile?.viewLimit || 0, // 0 means use global fallback
       credits: liveCredits,
     }

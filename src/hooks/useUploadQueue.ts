@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import axios from 'axios'
 import { useAuth } from './useAuth'
 import { checkDuplicates, uploadCV, getApiError } from '../services/api'
 import { computeFileHash } from '../utils/hash'
@@ -41,6 +42,9 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
   const activeCountRef = useRef(0)
   const abortControllersRef = useRef<Record<string, AbortController>>({})
   const retryTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const claimedIdsRef = useRef<Set<string>>(new Set())
+  const prescreenSessionRef = useRef(0)
+  const prescreenAbortRef = useRef<AbortController | null>(null)
   const processNextRef = useRef<() => Promise<void>>(() => Promise.resolve())
 
   // Update refs when state changes
@@ -75,11 +79,19 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     )
   }, [])
 
+  const isAuthError = (err: unknown): boolean => {
+    if (axios.isAxiosError(err) && err.response?.status === 401) return true
+    const msg = getApiError(err)
+    return msg.includes('Invalid or expired Firebase token')
+  }
+
   // The core asynchronous execution loop
   const processNext = useCallback(async () => {
     if (isPausedRef.current || !user) return
 
-    const pendingItem = queueRef.current.find((item) => item.status === 'pending')
+    const pendingItem = queueRef.current.find(
+      (item) => item.status === 'pending' && !claimedIdsRef.current.has(item.id)
+    )
 
     // Stop if we hit concurrency limit or have no pending items
     if (activeCountRef.current >= CONCURRENCY_LIMIT || !pendingItem) {
@@ -87,10 +99,12 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     }
 
     const { id, file, retries } = pendingItem
+    claimedIdsRef.current.add(id)
     activeCountRef.current += 1
 
     try {
       if (isPausedRef.current) {
+        claimedIdsRef.current.delete(id)
         activeCountRef.current -= 1
         updateItem(id, { status: 'pending' })
         return
@@ -115,13 +129,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
           controller.signal
         )
       } catch (uploadErr) {
-        const uploadErrMsg = getApiError(uploadErr)
-        if (
-          uploadErrMsg.includes('expired') ||
-          uploadErrMsg.includes('token') ||
-          uploadErrMsg.includes('401') ||
-          uploadErrMsg.includes('auth/')
-        ) {
+        if (isAuthError(uploadErr)) {
           console.warn('🔄 Token expired during upload. Refreshing token and retrying upload...')
           freshToken = await user.getIdToken(true)
           uploadedRecord = await uploadCV(
@@ -138,6 +146,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
       }
 
       // Success
+      claimedIdsRef.current.delete(id)
       updateItem(id, { status: 'success', progress: 100 })
       delete abortControllersRef.current[id]
       activeCountRef.current -= 1
@@ -151,6 +160,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
       processNextRef.current()
 
     } catch (err) {
+      claimedIdsRef.current.delete(id)
       delete abortControllersRef.current[id]
 
       const errName = err && typeof err === 'object' && 'name' in err ? String((err as Record<string, unknown>).name) : ''
@@ -234,11 +244,15 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     setQueue((prev) => [...prev, ...newItems])
     setIsPaused(false)
     setIsPreScreening(true)
+    const session = prescreenSessionRef.current
+    const prescreenController = new AbortController()
+    prescreenAbortRef.current = prescreenController
 
     try {
       // 2. Hash files in controlled batches to avoid browser memory pressure
       const hashMap = new Map<string, string>() // itemId -> hash
       for (let i = 0; i < newItems.length; i += HASH_BATCH_SIZE) {
+        if (session !== prescreenSessionRef.current) return
         const batch = newItems.slice(i, i + HASH_BATCH_SIZE)
         const results = await Promise.all(
           batch.map(async (item) => {
@@ -253,6 +267,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
             }
           })
         )
+        if (session !== prescreenSessionRef.current) return
         for (const r of results) {
           if (r.hash) {
             hashMap.set(r.id, r.hash)
@@ -265,25 +280,23 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
       // 3. Send ONE bulk API call with all UNIQUE hashes
       const uniqueHashes = Array.from(new Set(hashMap.values()))
       let token = await user.getIdToken()
+      if (session !== prescreenSessionRef.current) return
       let duplicateHashes: string[] = []
 
       try {
-        duplicateHashes = await checkDuplicates(uniqueHashes, token)
+        duplicateHashes = await checkDuplicates(uniqueHashes, token, prescreenController.signal)
       } catch (checkErr) {
-        const checkErrMsg = getApiError(checkErr)
-        if (
-          checkErrMsg.includes('expired') ||
-          checkErrMsg.includes('token') ||
-          checkErrMsg.includes('401') ||
-          checkErrMsg.includes('auth/')
-        ) {
+        if (session !== prescreenSessionRef.current || prescreenController.signal.aborted) return
+        if (isAuthError(checkErr)) {
           token = await user.getIdToken(true)
-          duplicateHashes = await checkDuplicates(uniqueHashes, token)
+          if (session !== prescreenSessionRef.current) return
+          duplicateHashes = await checkDuplicates(uniqueHashes, token, prescreenController.signal)
         } else {
           throw checkErr
         }
       }
 
+      if (session !== prescreenSessionRef.current) return
       const duplicateSet = new Set(duplicateHashes)
 
       // 4. Instantly mark duplicates as 'skipped', rest as 'pending'
@@ -323,6 +336,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
       }
 
     } catch (err) {
+      if (session !== prescreenSessionRef.current) return
       console.error('Pre-screening failed, falling back to per-file checks:', err)
       // Fallback: mark all as pending so the per-file pipeline handles them
       setQueue((prev) =>
@@ -333,9 +347,11 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
         )
       )
     } finally {
-      setIsPreScreening(false)
+      if (session === prescreenSessionRef.current) {
+        setIsPreScreening(false)
+      }
     }
-  }, [user])
+  }, [user, updateItem])
 
   const pause = useCallback(() => {
     setIsPaused(true)
@@ -347,6 +363,10 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
 
   const cancel = useCallback(() => {
     // Graceful reset
+    prescreenSessionRef.current += 1
+    prescreenAbortRef.current?.abort()
+    prescreenAbortRef.current = null
+    setIsPreScreening(false)
     setIsPaused(true)
     
     // Abort in-flights
@@ -357,6 +377,7 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     Object.values(retryTimersRef.current).forEach((timer) => clearTimeout(timer))
     retryTimersRef.current = {}
 
+    claimedIdsRef.current.clear()
     activeCountRef.current = 0
     setQueue([])
   }, [])
@@ -372,17 +393,29 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     setIsPaused(false)
   }, [])
 
-  // Calculate live statistics
-  const stats: QueueStats = {
-    total: queue.length,
-    completed: queue.filter((item) => item.status === 'success').length,
-    failed: queue.filter((item) => item.status === 'failed').length,
-    skipped: queue.filter((item) => item.status === 'skipped').length,
-    processing: queue.filter((item) =>
-      ['prescreening', 'hashing', 'checking', 'uploading'].includes(item.status)
-    ).length,
-    pending: queue.filter((item) => item.status === 'pending').length,
-  }
+  // Calculate live statistics in a single memoized pass
+  const stats = useMemo<QueueStats>(() => {
+    let completed = 0
+    let failed = 0
+    let skipped = 0
+    let processing = 0
+    let pending = 0
+    for (const item of queue) {
+      if (item.status === 'success') completed++
+      else if (item.status === 'failed') failed++
+      else if (item.status === 'skipped') skipped++
+      else if (item.status === 'pending') pending++
+      else if (
+        item.status === 'prescreening' ||
+        item.status === 'hashing' ||
+        item.status === 'checking' ||
+        item.status === 'uploading'
+      ) {
+        processing++
+      }
+    }
+    return { total: queue.length, completed, failed, skipped, processing, pending }
+  }, [queue])
 
   return {
     queue,

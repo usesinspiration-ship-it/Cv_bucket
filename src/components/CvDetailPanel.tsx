@@ -20,7 +20,10 @@ import type { CVRecord } from '../types/cv'
 import { formatDate } from '../utils/format'
 import { getApiError, unlockCvDownload, unlockCvView, updateCV } from '../services/api'
 import { useAuth } from '../hooks/useAuth'
+import { isUnlimitedUser } from '../context/auth-context'
 import { TopUpModal } from './TopUpModal'
+import { EmptyState } from './EmptyState'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface CvDetailPanelProps {
   cv: CVRecord | null
@@ -39,11 +42,20 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
   const [editedData, setEditedData] = useState<Partial<CVRecord>>({})
   const [newSkill, setNewSkill] = useState('')
   const [panelError, setPanelError] = useState('')
+  const [confirmDownloadOpen, setConfirmDownloadOpen] = useState(false)
 
+  const hasUnlimitedAccess = isUnlimitedUser(profile)
   const isOwner = Boolean(cv?.isOwner || (user && cv?.userId === user.uid))
-  const canView = Boolean(isOwner || cv?.canView || cv?.hasUnlockedView || cv?.hasUnlockedDownload)
-  const canDownload = Boolean(isOwner || cv?.canDownload || cv?.hasUnlockedDownload)
-  const userCredits = profile?.credits ?? 10
+  const canView = Boolean(hasUnlimitedAccess || isOwner || cv?.canView || cv?.hasUnlockedView || cv?.hasUnlockedDownload)
+  const canDownload = Boolean(hasUnlimitedAccess || isOwner || cv?.canDownload || cv?.hasUnlockedDownload)
+  const userCredits = profile?.credits ?? 0
+
+  useEffect(() => {
+    setIsEditing(false)
+    setEditedData({})
+    setNewSkill('')
+    setPanelError('')
+  }, [cv?.id])
 
   useEffect(() => {
     if (autoEdit && cv && !isEditing && canView) {
@@ -53,13 +65,15 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
 
   if (!cv) {
     return (
-      <div className="glass-panel flex min-h-full items-center justify-center p-6 text-center text-sm text-slate-500 sm:p-8">
-        Select a CV to review extracted details, experience, and education.
-      </div>
+      <EmptyState
+        title="No CV Selected"
+        description="Select a CV from the library to review extracted candidate details, skills, experience, and education."
+      />
     )
   }
 
   const handleEdit = () => {
+    setPanelError('')
     setEditedData({
       name: cv.name || '',
       email: cv.email || '',
@@ -76,12 +90,14 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
   const handleCancel = () => {
     setIsEditing(false)
     setEditedData({})
+    setPanelError('')
     onCancel?.()
   }
 
   const handleSave = async () => {
     if (!user) return
     setLoading(true)
+    setPanelError('')
     try {
       const token = await user.getIdToken()
       const updated = await updateCV(cv.id, editedData, token)
@@ -89,7 +105,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
       setIsEditing(false)
     } catch (error) {
       console.error('Failed to update CV:', error)
-      alert('Failed to save changes. Please try again.')
+      setPanelError(getApiError(error))
     } finally {
       setLoading(false)
     }
@@ -126,34 +142,17 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
     }
   }
 
-  const handleDownload = async () => {
+  const executeDownload = async () => {
     if (!user || unlockingDownload) return
-
-    // If already unlocked or owned and valid download URL is present, open directly
-    if (canDownload && cv.downloadUrl) {
-      window.open(cv.downloadUrl, '_blank')
-      return
-    }
-
-    // Only prompt for 5 coins if not already unlocked / owned
-    if (!canDownload) {
-      if (userCredits < 5) {
-        setTopUpModalOpen(true)
-        return
-      }
-
-      const confirmed = window.confirm(
-        `Download ${cv.fileName || 'this CV'} for 5 coins?\n(The uploader will receive 1 coin. You can re-download this CV unlimited times once unlocked.)`
-      )
-      if (!confirmed) return
-    }
 
     setUnlockingDownload(true)
     setPanelError('')
     try {
       const token = await user.getIdToken()
       const res = await unlockCvDownload(cv.id, token)
-      setCredits(res.currentCredits)
+      if (!hasUnlimitedAccess) {
+        setCredits(res.currentCredits)
+      }
 
       const updated: CVRecord = {
         ...cv,
@@ -178,6 +177,28 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
     } finally {
       setUnlockingDownload(false)
     }
+  }
+
+  const handleDownload = async () => {
+    if (!user || unlockingDownload) return
+
+    // If already unlocked or owned and valid download URL is present, open directly
+    if (canDownload && cv.downloadUrl) {
+      window.open(cv.downloadUrl, '_blank')
+      return
+    }
+
+    // Only prompt for 5 coins if not already unlocked / owned
+    if (!canDownload) {
+      if (userCredits < 5) {
+        setTopUpModalOpen(true)
+        return
+      }
+      setConfirmDownloadOpen(true)
+      return
+    }
+
+    await executeDownload()
   }
 
   const addSkill = () => {
@@ -216,7 +237,8 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
             {isEditing ? (
               <input
                 type="text"
-                value={editedData.name}
+                aria-label="Candidate Name"
+                value={editedData.name || ''}
                 onChange={(e) => setEditedData({ ...editedData, name: e.target.value })}
                 className="font-display text-2xl text-slate-900 sm:text-3xl bg-white border border-slate-200 rounded-xl px-3 py-1 outline-none ring-2 ring-brand-500/20 w-full"
                 placeholder="Candidate Name"
@@ -233,7 +255,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
                 Your Upload
               </span>
             )}
-            {!isOwner && canView && (
+            {!hasUnlimitedAccess && !isOwner && canView && (
               <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-700 ring-1 ring-brand-600/20">
                 <Sparkles className="h-3.5 w-3.5" />
                 Unlocked
@@ -248,6 +270,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
           {isEditing ? (
             <>
               <button
+                type="button"
                 onClick={handleSave}
                 disabled={loading}
                 className="btn-primary bg-emerald-600 hover:bg-emerald-700 border-emerald-700/20"
@@ -259,7 +282,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
                 )}
                 Save
               </button>
-              <button onClick={handleCancel} disabled={loading} className="btn-secondary">
+              <button type="button" onClick={handleCancel} disabled={loading} className="btn-secondary">
                 <X className="h-4 w-4" />
                 Cancel
               </button>
@@ -267,19 +290,24 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
           ) : (
             <>
               {(isOwner || profile?.isAdmin) && canView && (
-                <button onClick={handleEdit} className="btn-secondary">
+                <button type="button" onClick={handleEdit} className="btn-secondary">
                   <Edit2 className="h-4 w-4" />
                   Edit
                 </button>
               )}
 
               {canDownload ? (
-                <button onClick={handleDownload} className="btn-primary">
-                  <Download className="mr-2 h-4 w-4" />
+                <button type="button" onClick={handleDownload} disabled={unlockingDownload} className="btn-primary">
+                  {unlockingDownload ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="mr-2 h-4 w-4" />
+                  )}
                   Open PDF
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={handleDownload}
                   disabled={unlockingDownload}
                   className="btn-primary bg-amber-600 hover:bg-amber-700 border-none shadow-md shadow-amber-600/20"
@@ -298,7 +326,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
       </div>
 
       {panelError && (
-        <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+        <div role="alert" className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
           {panelError}
         </div>
       )}
@@ -351,16 +379,17 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
 
       {/* Candidate Key Information Cards */}
       <div className="mt-6 flex flex-col gap-3 lg:flex-row lg:flex-wrap">
-        <div className="flex-1 min-w-[140px]">
-          <InfoCard
-            icon={<UserRound className="h-4 w-4" />}
-            label="Name"
-            value={isEditing ? editedData.name : cv.name}
-            isEditing={isEditing}
-            isLocked={false}
-            onChange={(val) => setEditedData({ ...editedData, name: val })}
-          />
-        </div>
+        {!isEditing && (
+          <div className="flex-1 min-w-[140px]">
+            <InfoCard
+              icon={<UserRound className="h-4 w-4" />}
+              label="Name"
+              value={cv.name}
+              isEditing={false}
+              isLocked={false}
+            />
+          </div>
+        )}
         <div className="flex-1 min-w-[140px]">
           <InfoCard
             icon={<Mail className="h-4 w-4" />}
@@ -419,15 +448,23 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
           <div className="mt-3 flex gap-2">
             <input
               type="text"
+              aria-label="Add skill"
               value={newSkill}
               onChange={(e) => setNewSkill(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && addSkill()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addSkill()
+                }
+              }}
               placeholder="Add skill..."
               className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand-500/20"
             />
             <button
+              type="button"
               onClick={addSkill}
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+              aria-label="Add skill"
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
             >
               <Plus className="h-4 w-4" />
             </button>
@@ -445,8 +482,10 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
                   {skill}
                   {isEditing && (
                     <button
+                      type="button"
                       onClick={() => removeSkill(skill)}
-                      className="ml-1 rounded-full p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500"
+                      aria-label={`Remove ${skill}`}
+                      className="ml-1 rounded-full p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/30"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -454,7 +493,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
                 </span>
               ))
             ) : (
-              <span className="text-sm text-slate-400">No skills identified.</span>
+              <span className="text-sm text-slate-500">No skills identified.</span>
             )}
           </div>
         </div>
@@ -466,6 +505,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
         body={isEditing ? editedData.experience : cv.experience}
         isEditing={isEditing}
         isLocked={!canView}
+        unlocking={unlockingView}
         onUnlock={handleUnlockView}
         onChange={(val) => setEditedData({ ...editedData, experience: val })}
       />
@@ -474,6 +514,7 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
         body={isEditing ? editedData.education : cv.education}
         isEditing={isEditing}
         isLocked={!canView}
+        unlocking={unlockingView}
         onUnlock={handleUnlockView}
         onChange={(val) => setEditedData({ ...editedData, education: val })}
       />
@@ -483,10 +524,50 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
         title="Parsed Text"
         body={cv.rawText}
         isLocked={!canView}
+        unlocking={unlockingView}
         onUnlock={handleUnlockView}
       />
 
-      <TopUpModal isOpen={topUpModalOpen} onClose={() => setTopUpModalOpen(false)} />
+      {isEditing && (
+        <div className="sticky bottom-0 mt-6 flex items-center justify-end gap-2 rounded-2xl border border-slate-200/80 bg-white/95 p-3 shadow-lg backdrop-blur-md">
+          <button type="button" onClick={handleCancel} disabled={loading} className="btn-secondary px-4 py-2 text-xs">
+            <X className="h-3.5 w-3.5" />
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={loading}
+            className="btn-primary bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs"
+          >
+            {loading ? (
+              <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            Save Changes
+          </button>
+        </div>
+      )}
+
+      {!hasUnlimitedAccess && (
+        <>
+          <ConfirmDialog
+            isOpen={confirmDownloadOpen}
+            title={`Download "${cv.fileName || 'this CV'}"?`}
+            description="Unlocking this CV PDF costs 5 coins (the uploader receives 1 coin). Once unlocked, you can re-download it unlimited times for free."
+            confirmLabel="Unlock & Download (5 Coins)"
+            tone="warning"
+            onConfirm={() => {
+              setConfirmDownloadOpen(false)
+              void executeDownload()
+            }}
+            onCancel={() => setConfirmDownloadOpen(false)}
+          />
+
+          <TopUpModal isOpen={topUpModalOpen} onClose={() => setTopUpModalOpen(false)} />
+        </>
+      )}
     </div>
   )
 }
@@ -525,6 +606,7 @@ function InfoCard({
       {isEditing ? (
         <input
           type="text"
+          aria-label={label}
           value={value || ''}
           onChange={(e) => onChange?.(e.target.value)}
           className="mt-2 w-full truncate bg-transparent text-sm font-bold text-slate-900 outline-none focus:text-brand-600"
@@ -532,18 +614,23 @@ function InfoCard({
           title={value || ''}
         />
       ) : isLocked ? (
-        <div
+        <button
+          type="button"
           onClick={onUnlock}
-          className="mt-2 flex items-center justify-between cursor-pointer group"
+          className="mt-2 flex w-full items-center justify-between text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 rounded-lg"
           title="Click to unlock full details for 1 coin"
         >
-          <span className="truncate text-sm font-bold text-slate-400 filter blur-[5px] select-none pointer-events-none">
+          <span
+            aria-hidden="true"
+            className="truncate text-sm font-bold text-slate-400 filter blur-[5px] select-none pointer-events-none"
+          >
             {value || 'Confidential Data'}
           </span>
-          <span className="text-[10px] font-bold text-amber-600 group-hover:underline shrink-0 ml-1">
-            Unlock (1 🪙)
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 group-hover:underline shrink-0 ml-1">
+            <Coins className="h-3 w-3" aria-hidden="true" />
+            Unlock (1)
           </span>
-        </div>
+        </button>
       ) : (
         <p className="mt-2 truncate text-sm font-bold text-slate-900" title={value || ''}>
           {value || `No ${label.toLowerCase()} detected`}
@@ -558,6 +645,7 @@ function SectionBlock({
   body,
   isEditing,
   isLocked,
+  unlocking,
   onUnlock,
   onChange,
 }: {
@@ -565,6 +653,7 @@ function SectionBlock({
   body?: string
   isEditing?: boolean
   isLocked?: boolean
+  unlocking?: boolean
   onUnlock?: () => void
   onChange?: (val: string) => void
 }) {
@@ -573,14 +662,15 @@ function SectionBlock({
       <div className="flex items-center justify-between">
         <p className="text-xs uppercase tracking-[0.22em] text-slate-500">{title}</p>
         {isLocked && (
-          <span className="flex items-center gap-1 text-[11px] font-bold text-amber-600">
-            <Lock className="h-3 w-3" />
+          <span className="flex items-center gap-1 text-[11px] font-bold text-amber-700">
+            <Lock className="h-3 w-3" aria-hidden="true" />
             Locked
           </span>
         )}
       </div>
       {isEditing && title !== 'Parsed Text' ? (
         <textarea
+          aria-label={title}
           value={body || ''}
           onChange={(e) => onChange?.(e.target.value)}
           rows={6}
@@ -590,31 +680,39 @@ function SectionBlock({
       ) : isLocked ? (
         <div className="relative mt-3 min-h-[140px] overflow-hidden rounded-2xl border border-slate-200 bg-white/70 p-4">
           {/* Blurred Background text */}
-          <div className="filter blur-[6px] select-none pointer-events-none opacity-40 text-sm leading-7 text-slate-700">
+          <div
+            aria-hidden="true"
+            className="filter blur-[6px] select-none pointer-events-none opacity-40 text-sm leading-7 text-slate-700 whitespace-pre-wrap"
+          >
             {body || 'Comprehensive candidate achievements, project details, and employment history...'}
           </div>
 
           {/* Centered Glass Unlock Overlay */}
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/75 backdrop-blur-[2px] p-4 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 text-amber-700 shadow-sm mb-2">
-              <Lock className="h-5 w-5" />
+              <Lock className="h-5 w-5" aria-hidden="true" />
             </div>
             <p className="text-sm font-bold text-slate-900">{title} is Protected</p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-[11px] text-slate-600 mt-0.5">
               Unlock candidate profile for 1 coin to reveal full details
             </p>
             <button
               type="button"
               onClick={onUnlock}
+              disabled={unlocking}
               className="mt-3 btn-primary bg-amber-600 hover:bg-amber-700 border-none text-xs py-1.5 px-4 shadow-sm"
             >
-              <Coins className="h-3.5 w-3.5 mr-1.5" />
-              Unlock Details (1 Coin)
+              {unlocking ? (
+                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Coins className="h-3.5 w-3.5 mr-1.5" />
+              )}
+              {unlocking ? 'Unlocking...' : 'Unlock Details (1 Coin)'}
             </button>
           </div>
         </div>
       ) : (
-        <div className="mt-3 max-h-[360px] overflow-y-auto rounded-2xl border border-slate-200 bg-white/70 p-4 text-sm leading-7 text-slate-700">
+        <div className="mt-3 max-h-[360px] overflow-y-auto rounded-2xl border border-slate-200 bg-white/70 p-4 text-sm leading-7 text-slate-700 whitespace-pre-wrap">
           {body || `No ${title.toLowerCase()} section detected.`}
         </div>
       )}

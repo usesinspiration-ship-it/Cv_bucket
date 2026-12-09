@@ -57,54 +57,50 @@ function sanitizeForPostgres(val: any): any {
   return val
 }
 
-export async function createCvDocument(data: Omit<CvRecord, 'createdAt'>): Promise<CvRecord | null> {
-  try {
-    const sanitizedData = sanitizeForPostgres(data)
-    const { data: record, error } = await supabase
-      .from('cvs')
-      .insert({ ...sanitizedData, createdAt: new Date().toISOString() })
-      .select()
-      .single()
+export function invalidateStorageCache() {
+  lastStorageUpdate = 0
+}
 
-    if (error) throw error
-    return record as CvRecord
-  } catch (error) {
-    console.error('Error creating CV document in Supabase:', error)
-    return null
+export async function createCvDocument(data: Omit<CvRecord, 'createdAt'>): Promise<CvRecord | null> {
+  const sanitizedData = sanitizeForPostgres(data)
+  const { data: record, error } = await supabase
+    .from('cvs')
+    .insert({ ...sanitizedData, createdAt: new Date().toISOString() })
+    .select()
+    .single()
+
+  if (error) {
+    throw new Error(`Error creating CV document in Supabase: ${error.message}`)
   }
+  invalidateStorageCache()
+  return record as CvRecord
 }
 
 export async function getCvById(id: string): Promise<CvRecord | null> {
-  try {
-    const { data, error } = await supabase
-      .from('cvs')
-      .select('*')
-      .eq('id', id)
-      .single()
+  const { data, error } = await supabase
+    .from('cvs')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle()
 
-    if (error) return null
-    return data as CvRecord
-  } catch (error) {
-    console.error('Error getting CV by ID from Supabase:', error)
-    return null
+  if (error && error.code !== 'PGRST116') {
+    throw new Error(`Error getting CV by ID from Supabase: ${error.message}`)
   }
+  return (data as CvRecord) ?? null
 }
 
 export async function findCvByHash(hash: string): Promise<Pick<CvRecord, 'id' | 'fileName'> | null> {
-  try {
-    const { data, error } = await supabase
-      .from('cvs')
-      .select('id, fileName')
-      .eq('fileHash', hash)
-      .limit(1)
-      .maybeSingle()
+  const { data, error } = await supabase
+    .from('cvs')
+    .select('id, fileName')
+    .eq('fileHash', hash)
+    .limit(1)
+    .maybeSingle()
 
-    if (error) return null
-    return data as Pick<CvRecord, 'id' | 'fileName'>
-  } catch (error) {
-    console.error('Error finding CV by hash from Supabase:', error)
-    return null
+  if (error && error.code !== 'PGRST116') {
+    throw new Error(`Error finding CV by hash from Supabase: ${error.message}`)
   }
+  return (data as Pick<CvRecord, 'id' | 'fileName'>) ?? null
 }
 
 export async function findCvsByHashes(hashes: string[]): Promise<string[]> {
@@ -216,18 +212,27 @@ export async function listCvsPaginated(
 
     console.log(`⏱️ [Supabase] listCvsPaginated took ${duration}ms (total: ${count})`)
 
-    // 3. Fast Database Storage Calculation (Avoid slow S3 bucket enumeration)
+    // 3. Fast Database Storage Calculation (Avoid 1000-row PostgREST truncation)
     const useStorageCache = !forceRefresh && lastStorageUpdate > 0 && (now - lastStorageUpdate < DATA_CACHE_TTL)
     if (!useStorageCache) {
       try {
-        const { data: sumResult } = await supabase
-          .from('cvs')
-          .select('fileSize')
-        if (sumResult && sumResult.length > 0) {
-          cachedStorageBytes = sumResult.reduce((acc, row: any) => acc + (Number(row.fileSize) || 0), 0)
-        } else {
-          cachedStorageBytes = 0
+        let totalBytes = 0
+        const BATCH = 1000
+        let offset = 0
+        while (true) {
+          const { data: sumRows, error: sumError } = await supabase
+            .from('cvs')
+            .select('fileSize')
+            .range(offset, offset + BATCH - 1)
+          if (sumError) throw sumError
+          if (!sumRows || sumRows.length === 0) break
+          for (const row of sumRows) {
+            totalBytes += Number((row as { fileSize?: number }).fileSize) || 0
+          }
+          if (sumRows.length < BATCH) break
+          offset += BATCH
         }
+        cachedStorageBytes = totalBytes
       } catch {
         cachedStorageBytes = await calculateR2BucketUsage().catch(() => 0)
       }
@@ -241,7 +246,7 @@ export async function listCvsPaginated(
     }
   } catch (error) {
     console.error('Error listing paginated CVs from Supabase:', error)
-    return { items: [], total: 0, totalStorageBytes: 0 }
+    throw error
   }
 }
 
@@ -261,33 +266,29 @@ export async function listAllCvs(): Promise<CvRecord[]> {
 }
 
 export async function updateCvDocument(id: string, updates: Partial<CvRecord>): Promise<CvRecord | null> {
-  try {
-    const sanitizedUpdates = sanitizeForPostgres(updates)
-    const { data, error } = await supabase
-      .from('cvs')
-      .update(sanitizedUpdates)
-      .eq('id', id)
-      .select()
-      .single()
+  const sanitizedUpdates = sanitizeForPostgres(updates)
+  const { data, error } = await supabase
+    .from('cvs')
+    .update(sanitizedUpdates)
+    .eq('id', id)
+    .select()
+    .single()
 
-    if (error) throw error
-    return data as CvRecord
-  } catch (error) {
-    console.error('Error updating CV in Supabase:', error)
-    return null
+  if (error) {
+    throw new Error(`Error updating CV in Supabase: ${error.message}`)
   }
+  invalidateStorageCache()
+  return data as CvRecord
 }
 
 export async function deleteCvById(id: string): Promise<void> {
-  try {
-    const { error } = await supabase
-      .from('cvs')
-      .delete()
-      .eq('id', id)
+  const { error } = await supabase
+    .from('cvs')
+    .delete()
+    .eq('id', id)
 
-    if (error) throw error
-  } catch (error) {
-    console.error('Error deleting CV from Supabase:', error)
-    throw error
+  if (error) {
+    throw new Error(`Error deleting CV from Supabase: ${error.message}`)
   }
+  invalidateStorageCache()
 }

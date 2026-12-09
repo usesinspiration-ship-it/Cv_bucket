@@ -1,5 +1,6 @@
 import { Check, Edit2, Loader2, LogOut, Sparkles, User, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useAuth } from '../hooks/useAuth'
 
 export function ProfileMenu() {
@@ -21,6 +22,18 @@ export function ProfileMenu() {
     setIsEditing(false)
     setError('')
   }
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        setIsEditing(false)
+        setError('')
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isEditing, saving])
 
   async function handleSaveName(event: React.FormEvent) {
     event.preventDefault()
@@ -50,22 +63,22 @@ export function ProfileMenu() {
 
   return (
     <>
-      <div className="glass-panel flex items-center justify-between gap-4 p-3 sm:p-4">
+      <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white/70 p-2.5 sm:px-3.5 sm:py-2.5 shadow-sm">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand-100 font-bold text-brand-800 shadow-sm">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-100 font-bold text-brand-800 shadow-sm">
             {initialLetter}
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <p className="truncate text-sm font-semibold text-slate-900">
                 {currentDisplayName || (
-                  <span className="text-slate-400 italic">No name set</span>
+                  <span className="text-slate-500 italic">No name set</span>
                 )}
               </p>
               <button
                 type="button"
                 onClick={handleOpenEdit}
-                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
                 title="Edit your name"
                 aria-label="Edit your name"
               >
@@ -105,93 +118,101 @@ export function ProfileMenu() {
         </div>
       </div>
 
-      {isEditing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm animate-fade-in">
+      {isEditing &&
+        createPortal(
           <div
-            className="relative w-full max-w-md rounded-3xl border border-white/40 bg-white/95 p-6 shadow-2xl backdrop-blur-xl sm:p-8 animate-scale-in"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="edit-name-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm animate-fade-in"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) handleCloseEdit()
+            }}
           >
-            <button
-              type="button"
-              onClick={handleCloseEdit}
-              className="absolute right-5 top-5 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-              aria-label="Close"
-              disabled={saving}
+            <div
+              className="relative w-full max-w-md rounded-3xl border border-white/40 bg-white/95 p-6 shadow-2xl backdrop-blur-xl sm:p-8 animate-scale-in"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-name-title"
             >
-              <X className="h-4 w-4" />
-            </button>
+              <button
+                type="button"
+                onClick={handleCloseEdit}
+                className="absolute right-5 top-5 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
+                aria-label="Close"
+                disabled={saving}
+              >
+                <X className="h-4 w-4" />
+              </button>
 
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
-                <User className="h-5 w-5" />
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
+                  <User className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 id="edit-name-title" className="font-display text-lg font-bold text-slate-900">
+                    Update Your Name
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Set how your name appears across Jobusiness.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 id="edit-name-title" className="font-display text-lg font-bold text-slate-900">
-                  Update Your Name
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Set how your name appears across Jobusiness.
-                </p>
-              </div>
+
+              <form onSubmit={handleSaveName} className="mt-6 space-y-4">
+                <div>
+                  <label htmlFor="profile-display-name" className="block text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
+                    Full Name
+                  </label>
+                  <input
+                    id="profile-display-name"
+                    type="text"
+                    autoFocus
+                    required
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="e.g. Alex Morgan"
+                    className="field w-full"
+                    disabled={saving}
+                    maxLength={60}
+                  />
+                </div>
+
+                {error && (
+                  <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                    {error}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleCloseEdit}
+                    className="btn-secondary px-4 py-2 text-sm"
+                    disabled={saving}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn-primary px-5 py-2 text-sm"
+                    disabled={saving || !nameInput.trim()}
+                  >
+                    {saving ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Saving...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-4 w-4" />
+                        Save Name
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
             </div>
-
-            <form onSubmit={handleSaveName} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-2">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  required
-                  value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="e.g. Alex Morgan"
-                  className="field w-full"
-                  disabled={saving}
-                  maxLength={60}
-                />
-              </div>
-
-              {error && (
-                <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-600">
-                  {error}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={handleCloseEdit}
-                  className="btn-secondary px-4 py-2 text-sm"
-                  disabled={saving}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary px-5 py-2 text-sm"
-                  disabled={saving || !nameInput.trim()}
-                >
-                  {saving ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Saving...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="h-4 w-4" />
-                      Save Name
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </>
   )
 }

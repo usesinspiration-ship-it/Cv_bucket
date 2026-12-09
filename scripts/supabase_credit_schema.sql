@@ -95,12 +95,23 @@ BEGIN
     RETURN jsonb_build_object('credits', v_current_credits, 'already_unlocked', true);
   END IF;
 
-  -- Ensure user_credits row exists
+  -- Ensure user_credits rows exist and lock in deterministic order to avoid deadlocks
   INSERT INTO public.user_credits (user_id, credits)
   VALUES (p_user_id, 10)
   ON CONFLICT (user_id) DO NOTHING;
 
-  -- Lock row for update
+  IF p_cv_owner_id IS NOT NULL AND p_cv_owner_id <> '' AND p_cv_owner_id <> p_user_id THEN
+    INSERT INTO public.user_credits (user_id, credits)
+    VALUES (p_cv_owner_id, 10)
+    ON CONFLICT (user_id) DO NOTHING;
+
+    PERFORM 1 FROM public.user_credits
+    WHERE user_id IN (p_user_id, p_cv_owner_id)
+    ORDER BY user_id ASC
+    FOR UPDATE;
+  END IF;
+
+  -- Lock row for update (no-op if already locked above)
   SELECT credits INTO v_current_credits
   FROM public.user_credits
   WHERE user_id = p_user_id
@@ -173,12 +184,23 @@ BEGIN
     RETURN jsonb_build_object('credits', v_current_credits, 'already_unlocked', true, 'owner_rewarded', false);
   END IF;
 
-  -- Ensure user_credits row exists
+  -- Ensure user_credits rows exist and lock in deterministic order to avoid deadlocks
   INSERT INTO public.user_credits (user_id, credits)
   VALUES (p_user_id, 10)
   ON CONFLICT (user_id) DO NOTHING;
 
-  -- Lock row for update
+  IF p_cv_owner_id IS NOT NULL AND p_cv_owner_id <> '' AND p_cv_owner_id <> p_user_id THEN
+    INSERT INTO public.user_credits (user_id, credits)
+    VALUES (p_cv_owner_id, 10)
+    ON CONFLICT (user_id) DO NOTHING;
+
+    PERFORM 1 FROM public.user_credits
+    WHERE user_id IN (p_user_id, p_cv_owner_id)
+    ORDER BY user_id ASC
+    FOR UPDATE;
+  END IF;
+
+  -- Lock row for update (no-op if already locked above)
   SELECT credits INTO v_current_credits
   FROM public.user_credits
   WHERE user_id = p_user_id

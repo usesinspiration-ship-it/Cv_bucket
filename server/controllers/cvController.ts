@@ -64,6 +64,7 @@ export async function uploadCv(request: Request, response: Response) {
   // Calculate file hash for duplicate detection
   const fileHash = createHash('sha256').update(request.file.buffer).digest('hex')
 
+  let createdId: string | null = null
   try {
     // Check if this file already exists
     const existing = await findCvByHash(fileHash)
@@ -95,7 +96,7 @@ export async function uploadCv(request: Request, response: Response) {
 
     // Check if this phone number already exists
     if (parsed.phone) {
-      const phoneStr = String(parsed.phone)
+      const phoneStr = String(parsed.phone).trim()
       const normalizedPhone = phoneStr.replace(/\D/g, '')
       if (normalizedPhone) {
         const existingByPhone = await findCvByPhone(phoneStr)
@@ -128,9 +129,12 @@ export async function uploadCv(request: Request, response: Response) {
     if (!created) {
       throw new HttpError(500, 'Failed to create CV record.')
     }
+    createdId = created.id
 
-    // Reward uploader with +1 credit and auto-unlock CV for owner
-    const newCredits = await rewardCvUpload(authUser.uid, created.id, created.fileName)
+    // Reward uploader with +1 credit unless user is admin/internal (no coin system)
+    const newCredits = authUser.hasUnlimitedAccess
+      ? 0
+      : await rewardCvUpload(authUser.uid, created.id, created.fileName)
 
     const ownerAccess: UserCvAccess = {
       isOwner: true,
@@ -145,13 +149,16 @@ export async function uploadCv(request: Request, response: Response) {
       currentCredits: newCredits,
     })
   } catch (error) {
-    await deletePdfFromR2(objectKey).catch(() => undefined)
+    await Promise.all([
+      deletePdfFromR2(objectKey).catch(() => undefined),
+      createdId ? deleteCvById(createdId).catch(() => undefined) : Promise.resolve(),
+    ])
     throw error
   }
 }
 
 const checkDuplicatesSchema = z.object({
-  hashes: z.array(z.string().min(1)),
+  hashes: z.array(z.string().min(1)).max(500),
 })
 
 export async function checkDuplicates(request: Request, response: Response) {
@@ -173,13 +180,13 @@ export async function listCvs(request: Request, response: Response) {
     throw new HttpError(401, 'Authentication required.')
   }
 
-  const { isAdmin } = authUser
+  const hasUnlimitedAccess = Boolean(authUser.hasUnlimitedAccess)
   const filters = listQuerySchema.parse(request.query)
   const forceRefresh = (request.query as any).refresh === 'true'
 
   // Get user-specific limit. A value of 0 means NO LIMIT (unlimited access).
   let limit = 0
-  if (!isAdmin) {
+  if (!hasUnlimitedAccess) {
     const userSpecificLimit = authUser.viewLimit
     if (userSpecificLimit > 0) {
       limit = userSpecificLimit
@@ -221,7 +228,7 @@ export async function listCvs(request: Request, response: Response) {
   }
 
   // Batch query access permissions for all items in page
-  const accessMap = await getBatchCvAccess(authUser.uid, allViewable)
+  const accessMap = await getBatchCvAccess(authUser.uid, allViewable, hasUnlimitedAccess)
 
   response.json({
     items: await Promise.all(allViewable.map((cv) => serializeCv(cv, filters.query, accessMap.get(cv.id)))),
@@ -246,7 +253,7 @@ export async function getCv(request: Request, response: Response) {
     throw new HttpError(404, 'CV not found.')
   }
 
-  const access = await checkCvAccess(authUser.uid, cv.id, cv.userId)
+  const access = await checkCvAccess(authUser.uid, cv.id, cv.userId, Boolean(authUser.hasUnlimitedAccess))
   response.json(await serializeCv(cv, undefined, access))
 }
 
@@ -262,8 +269,10 @@ export async function getCvAccess(request: Request, response: Response) {
     throw new HttpError(404, 'CV not found.')
   }
 
-  const access = await checkCvAccess(authUser.uid, cv.id, cv.userId)
-  const userCredits = await getUserCredits(authUser.uid)
+  const [access, userCredits] = await Promise.all([
+    checkCvAccess(authUser.uid, cv.id, cv.userId, Boolean(authUser.hasUnlimitedAccess)),
+    authUser.hasUnlimitedAccess ? Promise.resolve(0) : getUserCredits(authUser.uid),
+  ])
 
   response.json({
     access,
@@ -283,8 +292,33 @@ export async function unlockCvViewHandler(request: Request, response: Response) 
     throw new HttpError(404, 'CV not found.')
   }
 
+  const isOwner = cv.userId === authUser.uid
+  const hasUnlimitedAccess = Boolean(authUser.hasUnlimitedAccess)
+
+  if (hasUnlimitedAccess) {
+    const access: UserCvAccess = {
+      isOwner,
+      hasUnlockedView: true,
+      hasUnlockedDownload: true,
+      canView: true,
+      canDownload: true,
+    }
+    response.json({
+      cv: await serializeCv(cv, undefined, access),
+      currentCredits: 0,
+      alreadyUnlocked: true,
+    })
+    return
+  }
+
   const result = await unlockCvView(authUser.uid, cv.id, cv.userId, cv.name)
-  const access = await checkCvAccess(authUser.uid, cv.id, cv.userId)
+  const access: UserCvAccess = {
+    isOwner,
+    hasUnlockedView: true,
+    hasUnlockedDownload: isOwner,
+    canView: true,
+    canDownload: isOwner,
+  }
   const serialized = await serializeCv(cv, undefined, access)
 
   response.json({
@@ -304,6 +338,17 @@ export async function unlockCvDownloadHandler(request: Request, response: Respon
   const cv = await getCvById(id)
   if (!cv) {
     throw new HttpError(404, 'CV not found.')
+  }
+
+  if (authUser.hasUnlimitedAccess) {
+    const downloadUrl = await createDownloadUrl(cv.objectKey, cv.fileName)
+    response.json({
+      downloadUrl,
+      currentCredits: 0,
+      alreadyUnlocked: true,
+      ownerRewarded: false,
+    })
+    return
   }
 
   const result = await unlockCvDownload(authUser.uid, cv.id, cv.userId, cv.name)
@@ -343,13 +388,18 @@ export async function topupWalletHandler(request: Request, response: Response) {
   response.json(result)
 }
 
+const transactionsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
+
 export async function getWalletTransactionsHandler(request: Request, response: Response) {
   const authUser = (request as any).authUser
   if (!authUser) {
     throw new HttpError(401, 'Authentication required.')
   }
 
-  const transactions = await getCreditTransactions(authUser.uid, 50)
+  const { limit } = transactionsQuerySchema.parse(request.query)
+  const transactions = await getCreditTransactions(authUser.uid, limit)
   response.json({ transactions })
 }
 
@@ -368,31 +418,49 @@ export async function deleteCv(request: Request, response: Response) {
   // Only the owner or an admin can delete
   const isOwner = cv.userId === authUser.uid
   const isAdmin = !!authUser.isAdmin
+  const hasUnlimitedAccess = Boolean(authUser.hasUnlimitedAccess)
 
   if (!isOwner && !isAdmin) {
     console.warn(`[Permission Denied] Delete attempt by ${authUser.email} (${authUser.uid}, admin:${isAdmin}) on CV ${cv.id} (Owner: ${cv.userId})`)
     throw new HttpError(403, 'You do not have permission to delete this CV.')
   }
 
-  // Deduct 1 upload reward coin upon deletion. Restrict delete if owner balance is 0.
-  let newCredits: number
-  if (isOwner) {
-    newCredits = await deductCvDeleteReward(authUser.uid, cv.id, cv.fileName)
-  } else {
-    // Admin moderation delete: deduct from uploader if possible, but never block admin
-    await clawbackOwnerUploadRewardOnAdminDelete(cv.userId, cv.id, cv.fileName).catch(() => undefined)
-    newCredits = await getUserCredits(authUser.uid)
+  // Verify sufficient credits for standard owner deletion before deleting DB/R2
+  if (isOwner && !hasUnlimitedAccess) {
+    const currentCredits = await getUserCredits(authUser.uid)
+    if (currentCredits < 1) {
+      throw new HttpError(
+        402,
+        `Cannot delete "${cv.fileName}". You have 0 coins remaining. A minimum of 1 coin is required to revoke the upload reward.`
+      )
+    }
   }
 
-  await deletePdfFromR2(cv.objectKey)
+  // Delete DB record first so concurrent DELETE requests cannot both pass getCvById
   await deleteCvById(cv.id)
+  await deletePdfFromR2(cv.objectKey).catch((err) => {
+    console.error(`[Delete] Failed to delete R2 object ${cv.objectKey}:`, err)
+  })
+
+  let newCredits: number
+  if (hasUnlimitedAccess) {
+    // Admin / internal users do not participate in the coin economy
+    if (!isOwner) {
+      await clawbackOwnerUploadRewardOnAdminDelete(cv.userId, cv.id, cv.fileName).catch(() => undefined)
+    }
+    newCredits = 0
+  } else if (isOwner) {
+    newCredits = await deductCvDeleteReward(authUser.uid, cv.id, cv.fileName)
+  } else {
+    newCredits = await getUserCredits(authUser.uid)
+  }
 
   response.status(200).json({ success: true, currentCredits: newCredits })
 }
 
 async function serializeCv(cv: CvRecord, query?: string, access?: UserCvAccess) {
-  const canView = access ? access.canView : true
-  const canDownload = access ? access.canDownload : true
+  const canView = access ? access.canView : false
+  const canDownload = access ? access.canDownload : false
 
   return {
     ...cv,
@@ -445,12 +513,12 @@ function toIsoString(value: any) {
 }
 
 const updateCvSchema = z.object({
-  name: z.string().optional(),
-  email: z.string().email().optional().or(z.literal('')),
-  phone: z.string().optional(),
-  skills: z.array(z.string()).optional(),
-  experience: z.string().optional(),
-  education: z.string().optional(),
+  name: z.string().max(200).optional(),
+  email: z.string().email().max(200).optional().or(z.literal('')),
+  phone: z.string().max(50).optional(),
+  skills: z.array(z.string().max(100)).max(100).optional(),
+  experience: z.string().max(10000).optional(),
+  education: z.string().max(10000).optional(),
 })
 
 export async function updateCv(request: Request, response: Response) {
@@ -478,5 +546,6 @@ export async function updateCv(request: Request, response: Response) {
     throw new HttpError(500, 'Failed to update CV.')
   }
 
-  response.json(await serializeCv(updated))
+  const access = await checkCvAccess(authUser.uid, updated.id, updated.userId, Boolean(authUser.hasUnlimitedAccess))
+  response.json(await serializeCv(updated, undefined, access))
 }

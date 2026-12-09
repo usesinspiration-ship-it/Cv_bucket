@@ -42,12 +42,14 @@ export async function createDownloadUrl(key: string, fileName: string) {
     return `${env.R2_PUBLIC_URL_BASE.replace(/\/$/, '')}/${key}`
   }
 
+  const safeFileName = fileName.replace(/[\r\n"\\]/g, '_')
+
   return getSignedUrl(
     client,
     new GetObjectCommand({
       Bucket: env.R2_BUCKET,
       Key: key,
-      ResponseContentDisposition: `inline; filename="${fileName}"`,
+      ResponseContentDisposition: `inline; filename="${safeFileName}"`,
     }),
     {
       expiresIn: env.R2_SIGNED_URL_TTL_SECONDS,

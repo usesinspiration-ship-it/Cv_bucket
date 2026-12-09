@@ -28,10 +28,13 @@ const upload = multer({
     fileSize: env.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
   },
   fileFilter(_request, file, callback) {
+    const allowedMimeTypes = new Set([
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ])
     const isAllowed =
-      file.mimetype === 'application/pdf' ||
-      file.mimetype === 'application/msword' ||
-      file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      allowedMimeTypes.has(file.mimetype) &&
       /\.(pdf|doc|docx)$/i.test(file.originalname)
 
     if (!isAllowed) {
@@ -52,8 +55,7 @@ cvRouter.get('/profile', asyncHandler(async (req: any, res) => {
   if (!req.authUser) {
     throw new HttpError(401, 'Unauthorized')
   }
-  // Always query real-time balance from Supabase user_credits table
-  const liveCredits = await getUserCredits(req.authUser.uid)
+  const liveCredits = req.authUser.hasUnlimitedAccess ? 0 : await getUserCredits(req.authUser.uid)
 
   res.json({
     uid: req.authUser.uid,
@@ -62,6 +64,7 @@ cvRouter.get('/profile', asyncHandler(async (req: any, res) => {
     photoURL: req.authUser.photoURL || req.authUser.picture || '',
     isAdmin: req.authUser.isAdmin,
     role: req.authUser.role || 'user',
+    hasUnlimitedAccess: Boolean(req.authUser.hasUnlimitedAccess),
     status: req.authUser.status || 'active',
     credits: liveCredits,
   })
@@ -77,22 +80,24 @@ cvRouter.patch('/profile', asyncHandler(async (req: any, res) => {
     throw new HttpError(400, 'displayName must be a non-empty string')
   }
   const trimmed = displayName.trim()
+  if (trimmed.length > 100) {
+    throw new HttpError(400, 'displayName must be at most 100 characters')
+  }
   const db = getFirestore()
   const userDocRef = db.collection('users').doc(req.authUser.uid)
-  await userDocRef.set({ displayName: trimmed }, { merge: true })
+
+  const [, , liveCredits] = await Promise.all([
+    userDocRef.set({ displayName: trimmed }, { merge: true }),
+    adminAuth
+      ? adminAuth.updateUser(req.authUser.uid, { displayName: trimmed }).catch((authErr) => {
+          console.warn('[Profile] Failed to update Firebase Auth displayName:', authErr)
+        })
+      : Promise.resolve(),
+    req.authUser.hasUnlimitedAccess ? Promise.resolve(0) : getUserCredits(req.authUser.uid),
+  ])
 
   // Invalidate profile cache so fresh data is read
   invalidateProfileCache(req.authUser.uid)
-
-  if (adminAuth) {
-    try {
-      await adminAuth.updateUser(req.authUser.uid, { displayName: trimmed })
-    } catch (authErr) {
-      console.warn('[Profile] Failed to update Firebase Auth displayName:', authErr)
-    }
-  }
-
-  const liveCredits = await getUserCredits(req.authUser.uid)
 
   res.json({
     uid: req.authUser.uid,
@@ -101,6 +106,7 @@ cvRouter.patch('/profile', asyncHandler(async (req: any, res) => {
     photoURL: req.authUser.photoURL || req.authUser.picture || '',
     isAdmin: req.authUser.isAdmin,
     role: req.authUser.role || 'user',
+    hasUnlimitedAccess: Boolean(req.authUser.hasUnlimitedAccess),
     status: req.authUser.status || 'active',
     credits: liveCredits,
   })
