@@ -1,4 +1,8 @@
-const audioCtx = typeof window !== 'undefined' ? new (window.AudioContext || (window as any).webkitAudioContext)() : null
+const AudioContextCtor =
+  typeof window !== 'undefined'
+    ? window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    : undefined
+const audioCtx = AudioContextCtor ? new AudioContextCtor() : null
 
 export function playSuccessSound() {
   if (!audioCtx) return

@@ -106,7 +106,7 @@ export function CvTable({
                   >
                     <Eye className="h-4 w-4" />
                   </button>
-                  {onEdit && (cv.isOwner || canView) && (
+                  {onEdit && (cv.isOwner || profile?.isAdmin) && (
                     <button
                       type="button"
                       onClick={() => onEdit(cv)}
@@ -274,7 +274,7 @@ export function CvTable({
                       >
                         <Eye className="h-4 w-4" />
                       </button>
-                      {onEdit && (cv.isOwner || canView) && (
+                      {onEdit && (cv.isOwner || profile?.isAdmin) && (
                         <button
                           type="button"
                           onClick={() => onEdit(cv)}

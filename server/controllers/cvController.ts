@@ -28,6 +28,7 @@ import {
   getBatchCvAccess,
   getCreditTransactions,
   getUserCredits,
+  refundCvDeleteDeduction,
   rewardCvUpload,
   topupCredits,
   unlockCvDownload,
@@ -208,18 +209,20 @@ export async function listCvs(request: Request, response: Response) {
     return
   }
 
-  // Adjust page size if it crosses the limit boundary
+  // Fetch full page and trim tail if crossing the limit boundary (preserves exact offset)
   const activeFilters = { ...filters }
   let isLimited = false
+  let maxItemsForPage = filters.pageSize
   if (limit > 0) {
     const to = from + filters.pageSize
     if (to > limit) {
-      activeFilters.pageSize = limit - from
+      maxItemsForPage = Math.max(0, limit - from)
       isLimited = true
     }
   }
 
-  const { items: allViewable, total: filteredCount, totalStorageBytes: libraryTotalSize } = await listCvsPaginated(activeFilters, forceRefresh)
+  const { items: rawViewable, total: filteredCount, totalStorageBytes: libraryTotalSize } = await listCvsPaginated(activeFilters, forceRefresh)
+  const allViewable = rawViewable.slice(0, maxItemsForPage)
 
   let totalCount = filteredCount
   if (limit > 0 && filteredCount > limit) {
@@ -312,13 +315,7 @@ export async function unlockCvViewHandler(request: Request, response: Response) 
   }
 
   const result = await unlockCvView(authUser.uid, cv.id, cv.userId, cv.name)
-  const access: UserCvAccess = {
-    isOwner,
-    hasUnlockedView: true,
-    hasUnlockedDownload: isOwner,
-    canView: true,
-    canDownload: isOwner,
-  }
+  const access = await checkCvAccess(authUser.uid, cv.id, cv.userId, false)
   const serialized = await serializeCv(cv, undefined, access)
 
   response.json({
@@ -368,6 +365,11 @@ export async function getWalletBalanceHandler(request: Request, response: Respon
     throw new HttpError(401, 'Authentication required.')
   }
 
+  if (authUser.hasUnlimitedAccess) {
+    response.json({ credits: 0, hasUnlimitedAccess: true })
+    return
+  }
+
   const credits = await getUserCredits(authUser.uid)
   response.json({ credits })
 }
@@ -380,6 +382,10 @@ export async function topupWalletHandler(request: Request, response: Response) {
   const authUser = (request as any).authUser
   if (!authUser) {
     throw new HttpError(401, 'Authentication required.')
+  }
+
+  if (authUser.hasUnlimitedAccess) {
+    throw new HttpError(403, 'Unlimited access accounts do not use coin top-ups.')
   }
 
   const { amount } = topupSchema.parse(request.body)
@@ -425,33 +431,43 @@ export async function deleteCv(request: Request, response: Response) {
     throw new HttpError(403, 'You do not have permission to delete this CV.')
   }
 
-  // Verify sufficient credits for standard owner deletion before deleting DB/R2
-  if (isOwner && !hasUnlimitedAccess) {
-    const currentCredits = await getUserCredits(authUser.uid)
-    if (currentCredits < 1) {
-      throw new HttpError(
-        402,
-        `Cannot delete "${cv.fileName}". You have 0 coins remaining. A minimum of 1 coin is required to revoke the upload reward.`
-      )
-    }
-  }
-
-  // Delete DB record first so concurrent DELETE requests cannot both pass getCvById
-  await deleteCvById(cv.id)
-  await deletePdfFromR2(cv.objectKey).catch((err) => {
-    console.error(`[Delete] Failed to delete R2 object ${cv.objectKey}:`, err)
-  })
-
+  // For standard owners, deduct 1 coin BEFORE deleting DB/R2 so 402/409 never deletes data
   let newCredits: number
   if (hasUnlimitedAccess) {
-    // Admin / internal users do not participate in the coin economy
+    const deleted = await deleteCvById(cv.id)
+    if (!deleted) {
+      throw new HttpError(404, 'CV not found or already deleted.')
+    }
+    await deletePdfFromR2(cv.objectKey).catch((err) => {
+      console.error(`[Delete] Failed to delete R2 object ${cv.objectKey}:`, err)
+    })
     if (!isOwner) {
       await clawbackOwnerUploadRewardOnAdminDelete(cv.userId, cv.id, cv.fileName).catch(() => undefined)
     }
     newCredits = 0
   } else if (isOwner) {
     newCredits = await deductCvDeleteReward(authUser.uid, cv.id, cv.fileName)
+    try {
+      const deleted = await deleteCvById(cv.id)
+      if (!deleted) {
+        await refundCvDeleteDeduction(authUser.uid).catch(() => undefined)
+        throw new HttpError(404, 'CV not found or already deleted.')
+      }
+    } catch (err) {
+      await refundCvDeleteDeduction(authUser.uid).catch(() => undefined)
+      throw err
+    }
+    await deletePdfFromR2(cv.objectKey).catch((err) => {
+      console.error(`[Delete] Failed to delete R2 object ${cv.objectKey}:`, err)
+    })
   } else {
+    const deleted = await deleteCvById(cv.id)
+    if (!deleted) {
+      throw new HttpError(404, 'CV not found or already deleted.')
+    }
+    await deletePdfFromR2(cv.objectKey).catch((err) => {
+      console.error(`[Delete] Failed to delete R2 object ${cv.objectKey}:`, err)
+    })
     newCredits = await getUserCredits(authUser.uid)
   }
 

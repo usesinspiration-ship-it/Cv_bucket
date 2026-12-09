@@ -54,7 +54,9 @@ export function DashboardPage() {
       if (tabParam === 'upload' || tabParam === 'library' || tabParam === 'review') {
         return tabParam as DashboardTab
       }
-    } catch {}
+    } catch {
+      // Ignore URL/history errors
+    }
     return 'library'
   })
 
@@ -64,7 +66,9 @@ export function DashboardPage() {
       const url = new URL(window.location.href)
       url.searchParams.set('tab', tab)
       window.history.replaceState({}, '', url.toString())
-    } catch {}
+    } catch {
+      // Ignore URL/history errors
+    }
   }, [])
 
   // Prevent browser default behavior of opening dropped files when dropped outside dropzones
@@ -116,6 +120,7 @@ export function DashboardPage() {
     }
 
     if (Date.now() < cooldownUntilRef.current) {
+      setSyncing(false)
       return
     }
 
@@ -236,6 +241,7 @@ export function DashboardPage() {
 
     // Don't even try to load if we are in a quota cooldown
     if (Date.now() < cooldownUntilRef.current) {
+      setSyncing(false)
       return
     }
 
@@ -529,7 +535,13 @@ export function DashboardPage() {
         <WorkspaceTabs
           tabs={tabs}
           activeTab={activeTab}
-          onChange={(tabId) => setActiveTab(tabId as DashboardTab)}
+          onChange={(tabId) => {
+            const nextTab = tabId as DashboardTab
+            setActiveTab(nextTab)
+            if (nextTab !== 'review') {
+              setPendingEdit(false)
+            }
+          }}
         />
 
         {error ? (

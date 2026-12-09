@@ -27,6 +27,11 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onCancelRef = useRef(onCancel)
+
+  useEffect(() => {
+    onCancelRef.current = onCancel
+  }, [onCancel])
 
   useEffect(() => {
     if (!isOpen) return
@@ -39,7 +44,7 @@ export function ConfirmDialog({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onCancel()
+        onCancelRef.current()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -50,7 +55,7 @@ export function ConfirmDialog({
       document.body.style.overflow = prevOverflow
       previousFocusRef.current?.focus?.()
     }
-  }, [isOpen, onCancel])
+  }, [isOpen])
 
   if (!isOpen) return null
 

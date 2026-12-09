@@ -56,17 +56,21 @@ export function useUploadQueue(onUploadSuccess?: (cv: CVRecord) => void) {
     isPausedRef.current = isPaused
   }, [isPaused])
 
-  // Sync isUploading state based on active processes
+  // Sync isUploading state based on active processes (including retry backoffs)
   useEffect(() => {
     const active = queue.some(
-      (item) => ['prescreening', 'hashing', 'checking', 'uploading'].includes(item.status)
+      (item) =>
+        ['prescreening', 'hashing', 'checking', 'uploading'].includes(item.status) ||
+        (!isPaused && item.status === 'pending' && item.retries > 0)
     )
     setIsUploading(active || activeCountRef.current > 0 || isPreScreening)
-  }, [queue, isPreScreening])
+  }, [queue, isPreScreening, isPaused])
 
   // Clear timers and controllers on unmount
   useEffect(() => {
     return () => {
+      prescreenSessionRef.current += 1
+      prescreenAbortRef.current?.abort()
       Object.values(abortControllersRef.current).forEach((ctrl) => ctrl.abort())
       Object.values(retryTimersRef.current).forEach((timer) => clearTimeout(timer))
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
   Banknote,
   Check,
@@ -57,22 +57,8 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
     setPanelError('')
   }, [cv?.id])
 
-  useEffect(() => {
-    if (autoEdit && cv && !isEditing && canView) {
-      handleEdit()
-    }
-  }, [autoEdit, cv, canView])
-
-  if (!cv) {
-    return (
-      <EmptyState
-        title="No CV Selected"
-        description="Select a CV from the library to review extracted candidate details, skills, experience, and education."
-      />
-    )
-  }
-
-  const handleEdit = () => {
+  const handleEdit = useCallback(() => {
+    if (!cv) return
     setPanelError('')
     setEditedData({
       name: cv.name || '',
@@ -85,6 +71,21 @@ export function CvDetailPanel({ cv, autoEdit, onUpdate, onCancel }: CvDetailPane
       location: cv.location || '',
     })
     setIsEditing(true)
+  }, [cv])
+
+  useEffect(() => {
+    if (autoEdit && cv && !isEditing && canView) {
+      handleEdit()
+    }
+  }, [autoEdit, cv, isEditing, canView, handleEdit])
+
+  if (!cv) {
+    return (
+      <EmptyState
+        title="No CV Selected"
+        description="Select a CV from the library to review extracted candidate details, skills, experience, and education."
+      />
+    )
   }
 
   const handleCancel = () => {

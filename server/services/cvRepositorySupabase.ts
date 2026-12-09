@@ -281,14 +281,16 @@ export async function updateCvDocument(id: string, updates: Partial<CvRecord>): 
   return data as CvRecord
 }
 
-export async function deleteCvById(id: string): Promise<void> {
-  const { error } = await supabase
+export async function deleteCvById(id: string): Promise<boolean> {
+  const { data, error } = await supabase
     .from('cvs')
     .delete()
     .eq('id', id)
+    .select('id')
 
   if (error) {
     throw new Error(`Error deleting CV from Supabase: ${error.message}`)
   }
   invalidateStorageCache()
+  return Boolean(data && data.length > 0)
 }

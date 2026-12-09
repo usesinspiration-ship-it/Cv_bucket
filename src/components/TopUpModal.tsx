@@ -107,7 +107,17 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
 
   const closeBtnRef = useRef<HTMLButtonElement | null>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  const loadingRef = useRef(loading)
   const selectedPackage = PACKAGES.find((p) => p.coins === selectedCoins) ?? PACKAGES[1]
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  useEffect(() => {
+    loadingRef.current = loading
+  }, [loading])
 
   useEffect(() => {
     if (!isOpen) return
@@ -118,7 +128,7 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
       closeBtnRef.current?.focus()
     })
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) onClose()
+      if (e.key === 'Escape' && !loadingRef.current) onCloseRef.current()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => {
@@ -127,7 +137,7 @@ export function TopUpModal({ isOpen, onClose, onSuccess }: TopUpModalProps) {
       document.body.style.overflow = prevOverflow
       previousFocusRef.current?.focus?.()
     }
-  }, [isOpen, loading, onClose])
+  }, [isOpen])
 
   if (!isOpen) return null
 

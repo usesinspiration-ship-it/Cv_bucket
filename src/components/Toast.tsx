@@ -22,7 +22,10 @@ export function Toast({ message, type, onClose, duration = 5000 }: ToastProps) {
     }
 
     if (!message) {
-      const resetFrame = requestAnimationFrame(() => setIsVisible(false))
+      const resetFrame = requestAnimationFrame(() => {
+        setIsVisible(false)
+        setIsPaused(false)
+      })
       return () => cancelAnimationFrame(resetFrame)
     }
 

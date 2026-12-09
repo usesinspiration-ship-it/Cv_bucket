@@ -336,7 +336,7 @@ export async function unlockCvView(
     return { delta: -VIEW_COST }
   })
 
-  // Upsert unlock record
+  // Upsert unlock record; refund deducted credit if upsert fails
   const { error: upsertError } = await supabase.from('user_unlocked_cvs').upsert(
     {
       id: compositeId,
@@ -349,6 +349,9 @@ export async function unlockCvView(
   )
 
   if (upsertError) {
+    await adjustCreditsWithCas(uid, () => ({ delta: VIEW_COST })).catch((refundErr) => {
+      console.error('[Supabase Credits] Failed to refund view_cost after upsert failure:', refundErr)
+    })
     throw new HttpError(500, `Failed to record unlock: ${upsertError.message}`)
   }
 
@@ -435,48 +438,61 @@ export async function unlockCvDownload(
     return { delta: -DOWNLOAD_COST }
   })
 
-  // Reward owner (+1 credit once)
+  // Reward owner (+1 credit once) and upsert unlock record with rollback on failure
   let ownerRewarded = false
-  if (cvOwnerId && cvOwnerId !== uid && !existingUnlock?.owner_rewarded) {
-    const ownerNewCredits = await adjustCreditsWithCas(cvOwnerId, () => ({
-      delta: DOWNLOAD_OWNER_REWARD,
-    }))
+  try {
+    if (cvOwnerId && cvOwnerId !== uid && !existingUnlock?.owner_rewarded) {
+      const ownerNewCredits = await adjustCreditsWithCas(cvOwnerId, () => ({
+        delta: DOWNLOAD_OWNER_REWARD,
+      }))
+      ownerRewarded = true
 
-    const { error: ownerTxError } = await supabase.from('credit_transactions').insert({
-      id: randomUUID(),
-      user_id: cvOwnerId,
-      amount: DOWNLOAD_OWNER_REWARD,
-      balance_after: ownerNewCredits,
-      type: 'download_reward',
-      cv_id: cvId,
-      target_user_id: uid,
-      description: `Credit earned: Your uploaded CV${candidateName ? ` ("${candidateName}")` : ''} was downloaded`,
-      created_at: new Date().toISOString(),
-    })
+      const { error: ownerTxError } = await supabase.from('credit_transactions').insert({
+        id: randomUUID(),
+        user_id: cvOwnerId,
+        amount: DOWNLOAD_OWNER_REWARD,
+        balance_after: ownerNewCredits,
+        type: 'download_reward',
+        cv_id: cvId,
+        target_user_id: uid,
+        description: `Credit earned: Your uploaded CV${candidateName ? ` ("${candidateName}")` : ''} was downloaded`,
+        created_at: new Date().toISOString(),
+      })
 
-    if (ownerTxError) {
-      console.error('[Supabase Credits] Failed to log download_reward transaction:', ownerTxError.message)
+      if (ownerTxError) {
+        console.error('[Supabase Credits] Failed to log download_reward transaction:', ownerTxError.message)
+      }
     }
 
-    ownerRewarded = true
-  }
+    // Upsert unlock record with view + download unlocked and ownerRewarded
+    const { error: upsertError } = await supabase.from('user_unlocked_cvs').upsert(
+      {
+        id: compositeId,
+        user_id: uid,
+        cv_id: cvId,
+        unlocked_view: true,
+        unlocked_download: true,
+        owner_rewarded: true,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    )
 
-  // Upsert unlock record with view + download unlocked and ownerRewarded
-  const { error: upsertError } = await supabase.from('user_unlocked_cvs').upsert(
-    {
-      id: compositeId,
-      user_id: uid,
-      cv_id: cvId,
-      unlocked_view: true,
-      unlocked_download: true,
-      owner_rewarded: true,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'id' }
-  )
-
-  if (upsertError) {
-    throw new HttpError(500, `Failed to record download unlock: ${upsertError.message}`)
+    if (upsertError) {
+      throw new HttpError(500, `Failed to record download unlock: ${upsertError.message}`)
+    }
+  } catch (err) {
+    await adjustCreditsWithCas(uid, () => ({ delta: DOWNLOAD_COST })).catch((refundErr) => {
+      console.error('[Supabase Credits] Failed to refund download_cost:', refundErr)
+    })
+    if (ownerRewarded && cvOwnerId) {
+      await adjustCreditsWithCas(cvOwnerId, (cur) => ({
+        delta: -Math.min(cur, DOWNLOAD_OWNER_REWARD),
+      })).catch((refundErr) => {
+        console.error('[Supabase Credits] Failed to rollback owner download_reward:', refundErr)
+      })
+    }
+    throw err
   }
 
   // Record downloader transaction
@@ -582,6 +598,13 @@ export async function deductCvDeleteReward(
 }
 
 /**
+ * Refunds upload deduction if CV deletion fails or loses a concurrent race.
+ */
+export async function refundCvDeleteDeduction(uid: string): Promise<void> {
+  await adjustCreditsWithCas(uid, () => ({ delta: UPLOAD_REWARD }))
+}
+
+/**
  * Claws back 1 coin from owner if an admin deletes their CV for moderation.
  * Clamps to 0 if owner has 0 coins without blocking the admin.
  */
@@ -590,6 +613,17 @@ export async function clawbackOwnerUploadRewardOnAdminDelete(
   cvId: string,
   fileName: string
 ): Promise<void> {
+  // Only claw back if the owner actually has a user_credits row (never initialize credits for admin/internal)
+  const { data: existingRow, error: readErr } = await supabase
+    .from('user_credits')
+    .select('credits')
+    .eq('user_id', ownerUid)
+    .maybeSingle()
+
+  if (readErr || !existingRow || typeof existingRow.credits !== 'number') {
+    return
+  }
+
   let appliedDeduction = 0
   const newCredits = await adjustCreditsWithCas(ownerUid, (currentCredits) => {
     appliedDeduction = Math.min(currentCredits, UPLOAD_REWARD)
